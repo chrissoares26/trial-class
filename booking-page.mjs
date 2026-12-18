@@ -1,0 +1,103 @@
+import { sessionLabel } from './timetable.mjs';
+
+export const copy = {
+  de: {
+    title: 'Dein erstes Training', intro: 'Wähle einen Termin für dein kostenloses Probetraining.',
+    session: 'Termin', name: 'Name der teilnehmenden Person', email: 'E-Mail für die Bestätigung',
+    submit: 'Probetraining buchen', empty: 'Aktuell sind keine Termine verfügbar.',
+    confirmed: 'Buchung bestätigt', sent: 'Die Bestätigung wurde per E-Mail verschickt.',
+    invalid: 'Bitte prüfe deine Angaben und versuche es erneut.',
+    unavailable: 'Dieser Termin ist nicht mehr verfügbar. Bitte wähle einen anderen.',
+    pending: 'Dein Platz ist reserviert. Die Bestätigung konnte noch nicht verschickt werden.',
+    retry: 'Bestätigung erneut senden', back: 'Zur Terminübersicht',
+    arrival: 'Der Eingang befindet sich im hohen weißen Gebäude neben BudoFitness. Das Studio liegt im zweiten Stock und ist über eine Treppe erreichbar.',
+    clothing: 'Bring saubere Sportkleidung ohne Reißverschlüsse oder harte Teile mit. Auf der Matte trainieren wir barfuß. Für Gi-Training gibt es Leih-Gis.',
+  },
+  en: {
+    title: 'Your first class', intro: 'Choose a session for your free trial.',
+    session: 'Session', name: 'Participant name', email: 'Email for confirmation',
+    submit: 'Book my trial', empty: 'There are no sessions available right now.',
+    confirmed: 'Booking confirmed', sent: 'We sent your confirmation by email.',
+    invalid: 'Check your details and try again.',
+    unavailable: 'This session is no longer available. Please choose another.',
+    pending: 'Your spot is reserved. The confirmation email could not be sent yet.',
+    retry: 'Retry confirmation email', back: 'Back to sessions',
+    arrival: 'Use the entrance to the tall white building next to BudoFitness. The gym is on the second floor, reached by stairs.',
+    clothing: 'Bring clean sportswear without zips or hard parts. We train barefoot on the mat. Loan Gis are available for Gi classes.',
+  },
+};
+
+const address = 'VIBES BJJ · Zimmersmühlenweg 14–18 · 61440 Oberursel';
+const escapes = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const escape = value => String(value).replace(/[&<>"']/g, char => escapes[char]);
+const hidden = (name, value) => `<input type="hidden" name="${name}" value="${escape(value)}">`;
+
+export function bookingPage(language, { sessions = [], values = {}, request, outcome } = {}) {
+  const words = copy[language];
+  const title = outcome === 'confirmed' ? words.confirmed : words.title;
+  let content = `<p>${words.intro}</p>`;
+  if (outcome === 'confirmed') {
+    content = `<p>${words.sent}</p><p><strong>${escape(values.label)}</strong></p><p>${words.arrival}</p><p>${words.clothing}</p><a href="/?lang=${language}">${words.back}</a>`;
+  } else if (outcome === 'pending') {
+    content = `<p role="alert">${words.pending}</p><p><strong>${escape(values.label)}</strong></p>
+      <form method="post">${hidden('lang', language)}${hidden('request', request)}
+      ${hidden('session', values.session)}${hidden('name', values.name)}${hidden('email', values.email)}
+      <button>${words.retry}</button></form>`;
+  } else {
+    if (outcome) content += `<p class="error" role="alert">${words[outcome]}</p>`;
+    content += sessions.length ? `
+      <form method="post" action="/">${hidden('lang', language)}${hidden('request', request)}
+        <label>${words.session}<select name="session" required>${sessions.map(session =>
+          `<option value="${session.id}"${session.id === values.session ? ' selected' : ''}>${escape(sessionLabel(session, language))}</option>`).join('')}</select></label>
+        <label>${words.name}<input name="name" required maxlength="100" value="${escape(values.name ?? '')}"></label>
+        <label>${words.email}<input name="email" type="email" autocomplete="email" required maxlength="254" value="${escape(values.email ?? '')}"></label>
+        <button>${words.submit}</button>
+      </form>` : `<p>${words.empty}</p>`;
+  }
+
+  return `<!doctype html>
+<html lang="${language}">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title} | VIBES BJJ</title>
+<style>
+:root{color-scheme:light;--ink:#172a22;--paper:#f4f1e7;--green:#204a38;--line:#b7c0ad}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:1.04rem/1.5 "Avenir Next","Trebuchet MS",sans-serif}
+header{background:var(--green);color:white;display:flex;justify-content:space-between;align-items:center;padding:1rem clamp(1.25rem,6vw,5rem)}
+.brand{font-weight:900;letter-spacing:.15em}
+nav{display:flex;gap:1rem}
+nav a{color:white}
+nav [aria-current]{text-decoration-thickness:3px;text-underline-offset:5px}
+main{width:min(72rem,100%);margin:auto;padding:clamp(2rem,7vw,6rem) clamp(1.25rem,6vw,5rem);display:grid;grid-template-columns:1fr 1fr;gap:clamp(1.5rem,5vw,5rem)}
+h1{font:500 clamp(3rem,7vw,6.25rem)/.97 Georgia,serif;letter-spacing:-.06em;margin:0}
+.booking{border-top:4px solid var(--green);padding-top:1rem}
+.booking p:first-child{margin-top:0}
+form{display:grid;gap:1rem}
+label{display:grid;gap:.3rem;font-weight:600}
+input,select,button{width:100%;font:inherit;padding:.75rem;border:1px solid var(--line);border-radius:0;color:var(--ink);background:#fffdf6}
+button{color:white;background:var(--green);border:0;font-weight:700;cursor:pointer;margin-top:.4rem}
+button:hover{background:#173729}
+:focus-visible{outline:3px solid #aa5020;outline-offset:3px}
+a{color:inherit}
+footer{border-top:1px solid var(--line);padding:1.25rem clamp(1.25rem,6vw,5rem);font-size:.875rem}
+.error{color:#8e2c1e}
+@media(max-width:44rem){main{grid-template-columns:1fr}}
+</style>
+<header><span class="brand">VIBES BJJ</span><nav aria-label="${language === 'de' ? 'Sprache' : 'Language'}">
+<a href="/?lang=de" lang="de" aria-label="Deutsch"${language === 'de' ? ' aria-current="page"' : ''}>DE</a>
+<a href="/?lang=en" lang="en" aria-label="English"${language === 'en' ? ' aria-current="page"' : ''}>EN</a>
+</nav></header>
+<main><h1>${title}</h1><section class="booking">${content}</section></main>
+<footer>${address}</footer>
+</html>`;
+}
+
+export function confirmationEmail(booking) {
+  const words = copy[booking.lang];
+  return {
+    to: booking.email,
+    subject: `VIBES BJJ · ${words.confirmed}`,
+    text: [booking.label, address, words.arrival, words.clothing].join('\n\n'),
+  };
+}
