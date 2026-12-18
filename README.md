@@ -58,3 +58,11 @@ The hosted server checks once a minute for optional trial email. The first-visit
 Possible repeat trials wait for owner review before new optional emails go out. Attendance corrections and paid membership are checked before each attempt. The unsubscribe link opts the contact email address out of optional trial email, including when siblings share that address. Booking and cancellation emails still go out.
 
 Failed optional sends can retry once a minute for up to 23 hours from the first attempt with the same Resend idempotency key and payload. The worker does not resend a confirmed delivery or retry an ambiguous attempt whose triggering booking is no longer applicable.
+
+## Pilot outcomes
+
+Open **Pilot outcomes** in the owner dashboard. Filter by original registration dates to review the four-week pilot cohort. Each resolved trial counts once and keeps its first entry source. Review possible repeat trials before publishing rates.
+
+The primary measure is the second-visit rate within 14 calendar days of first attendance. The 10-day trial includes first attendance as day one. The 14-day and 30-day windows include their last calendar date. A window is complete on the following local date, so even early successes stay out of final counts and rates while their windows are open. Expand an open-window list to see the participant and the last day of observation.
+
+Before publishing, confirm the registration-to-attendance cutoff in the dashboard and agree that the denominator includes recorded registrations only. Off-platform inquiries are excluded as inquiries, and later in-app registrations count once. Before confirmation, the registration row shows observed figures to date. Older records lack original registration dates and are excluded from that metric after confirmation and from date-filtered cohorts. They remain available for the other measures in the unfiltered report.

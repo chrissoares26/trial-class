@@ -318,6 +318,13 @@ test('gym QR walk-ins sign waivers and only staff can admit them after online bo
   assert.equal(emails.length, 4);
   assert.match(emails[3].subject, /Thanks for coming/);
   assert.equal(emails[3].to, 'family@example.com');
+  const reportCookie = await signIn(url, 'alex');
+  const report = await fetch(`${url}/owner/pilot-outcomes`, { headers: { cookie: reportCookie } })
+    .then(response => response.text());
+  assert.match(report, /<h2>Website<\/h2>\s*<p>1 participant in cohort/);
+  assert.match(report, /<h2>Gym QR<\/h2>\s*<p>2 participants in cohort/);
+  assert.match(report.slice(report.indexOf('<h2>Gym QR</h2>')),
+    /Second visit within 14 days \(primary\)<\/th><td>0<\/td><td>0<\/td><td>—<\/td><td>1<\/td>/);
 });
 
 test('private cancellation safely frees one slot and rebooking keeps one linked reservation', async t => {
@@ -608,6 +615,9 @@ test('owners merge a website and QR repeat trial without merging a sibling on th
   const siblingPage = await (await fetch(`${url}/owner/outcomes/${sibling.get('request')}`, { headers: { cookie } })).text();
   assert.match(siblingPage, /Trial has not started/);
   assert.match(siblingPage, /No paid membership recorded/);
+  const report = await fetch(`${url}/owner/pilot-outcomes`, { headers: { cookie } }).then(response => response.text());
+  assert.match(report, /<h2>Website<\/h2>\s*<p>2 participants in cohort/);
+  assert.match(report, /<h2>Gym QR<\/h2>\s*<p>0 participants in cohort/);
 });
 
 test('owners can dismiss a matching name and email and leave both trial records separate', async t => {
@@ -763,4 +773,82 @@ test('the trial email worker rechecks attendance and conversion and retries with
   await runFollowUps();
   assert.equal(attempts.length, 3);
   assert.equal(attempts[2].email.to, 'repeat@example.com');
+});
+
+test('pilot report counts only completed Oberursel windows and updates after outcome corrections', async t => {
+  let instant = new Date('2026-03-26T12:00:00Z');
+  const { url } = await start(t, {
+    now: () => instant, capacity: 6, owners: { alex: 'test-secret-for-alex' },
+  });
+  const fixtures = [];
+  for (const [name, email, session] of [
+    ['Day Ten', 'ten@example.com', '2026-03-27-1800'],
+    ['Day Fourteen', 'fourteen@example.com', '2026-03-27-1800'],
+    ['No Attendance', 'none@example.com', '2026-03-27-1800'],
+  ]) {
+    const body = await form(url, 'en');
+    body.set('name', name);
+    body.set('email', email);
+    body.set('session', session);
+    assert.equal((await book(url, body)).status, 201);
+    fixtures.push(body.get('request'));
+  }
+  instant = new Date('2026-04-23T12:00:00Z');
+  const recent = await form(url, 'en');
+  recent.set('name', 'Recent Success');
+  recent.set('email', 'recent@example.com');
+  recent.set('session', '2026-04-24-1800');
+  assert.equal((await book(url, recent)).status, 201);
+
+  instant = new Date('2026-04-27T18:00:00Z');
+  const cookie = await signIn(url, 'alex');
+  async function save(id, values) {
+    const path = `${url}/owner/outcomes/${id}`;
+    const html = await fetch(path, { headers: { cookie } }).then(response => response.text());
+    return fetch(path, {
+      method: 'POST', redirect: 'manual', headers: { cookie },
+      body: new URLSearchParams({ ...values, csrf: html.match(/name="csrf" value="([^"]+)"/)[1] }),
+    });
+  }
+  for (const id of [fixtures[0], fixtures[1], recent.get('request')]) {
+    assert.equal((await save(id, { action: 'attendance', status: 'attended' })).status, 303);
+  }
+  for (const [id, date] of [[fixtures[0], '2026-04-05'], [fixtures[1], '2026-04-10'], [recent.get('request'), '2026-04-27']]) {
+    assert.equal((await save(id, { action: 'visit', date, time: '18:00' })).status, 303);
+  }
+  assert.equal((await save(fixtures[0], { action: 'membership', date: '2026-04-26' })).status, 303);
+  assert.equal((await save(fixtures[1], { action: 'membership', date: '2026-04-27' })).status, 303);
+  assert.equal((await save(recent.get('request'), { action: 'membership', date: '2026-04-27' })).status, 303);
+
+  const report = `${url}/owner/pilot-outcomes`;
+  assert.equal((await fetch(report)).status, 403);
+  const read = query => fetch(report + (query ?? ''), { headers: { cookie } }).then(response => response.text());
+  const provisional = await read();
+  assert.match(provisional, /Before publishing/);
+  const csrf = provisional.match(/name="csrf" value="([^"]+)"/)[1];
+  assert.equal((await fetch(report, {
+    method: 'POST', redirect: 'manual', headers: { cookie },
+    body: new URLSearchParams({ csrf, cutoff: '7', confirm: 'on' }),
+  })).status, 303);
+
+  function row(html, metric, values) {
+    const start = html.indexOf('<h2>Website</h2>');
+    const end = html.indexOf('<h2>Gym QR</h2>');
+    const website = html.slice(start, end);
+    assert.ok(website.includes(metric), metric);
+    const line = website.split('\n').find(line => line.includes(metric));
+    assert.deepEqual([...line.matchAll(/<td>([^<]*)<\/td>/g)].map(match => match[1]), values);
+  }
+  const final = await read();
+  row(final, 'Registration to first attendance', ['2', '3', '66.7%', '1']);
+  row(final, 'Second visit within the 10-day trial', ['1', '2', '50%', '1']);
+  row(final, 'Second visit within 14 days', ['2', '2', '100%', '1']);
+  row(final, 'Paid membership within 30 days', ['1', '2', '50%', '1']);
+
+  const march = await read('?from=2026-03-26&to=2026-03-26');
+  row(march, 'Second visit within 14 days', ['2', '2', '100%', '0']);
+  assert.equal((await save(fixtures[0], { action: 'membership', date: '' })).status, 303);
+  row(await read(), 'Paid membership within 30 days', ['0', '2', '0%', '1']);
+  assert.equal((await save(fixtures[1], { action: 'attendance', status: 'no_show' })).status, 303);
+  row(await read(), 'Second visit within 14 days', ['1', '2', '50%', '1']);
 });

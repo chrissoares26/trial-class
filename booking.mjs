@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { bookingPage, confirmationEmail } from './booking-page.mjs';
-import { sessionLabel, upcomingSessions } from './timetable.mjs';
+import { oberurselDate, sessionLabel, upcomingSessions } from './timetable.mjs';
 
 import { readForm } from './http-form.mjs';
 import { ownerRoutes } from './owner.mjs';
@@ -11,6 +11,7 @@ import { checkInRoutes } from './check-in.mjs';
 import { sessionCancellations } from './session-cancellation.mjs';
 import { migrateTrialIdentity } from './trial-identity.mjs';
 import { migrateFollowUps, trialFollowUps } from './trial-follow-ups.mjs';
+import { migratePilotOutcomes } from './pilot-outcomes.mjs';
 
 const cutoff = 2 * 60 * 60 * 1000;
 const languageFor = value => value === 'en' ? 'en' : 'de';
@@ -39,7 +40,7 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
     CREATE TABLE IF NOT EXISTS blocked_trial_dates (date TEXT PRIMARY KEY NOT NULL);
   `);
   const columns = new Set(db.prepare('PRAGMA table_info(bookings)').all().map(row => row.name));
-  for (const column of ['participant_type', 'class_type', 'check_in_code', 'checked_in_at', 'cancel_code', 'cancelled_at', 'replaces_booking']) {
+  for (const column of ['participant_type', 'class_type', 'check_in_code', 'checked_in_at', 'cancel_code', 'cancelled_at', 'replaces_booking', 'registered_on']) {
     if (!columns.has(column)) db.exec(`ALTER TABLE bookings ADD COLUMN ${column} TEXT`);
   }
   if (!columns.has('entry_source')) db.exec("ALTER TABLE bookings ADD COLUMN entry_source TEXT NOT NULL DEFAULT 'website'");
@@ -86,6 +87,7 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
   `);
   migrateTrialIdentity(db);
   migrateFollowUps(db);
+  migratePilotOutcomes(db);
   db.exec('COMMIT');
   const followUps = trialFollowUps({ db, now, publicOrigin, sendConfirmation });
   const handleCheckIn = checkInRoutes({ db, waivers, now, gymKey, secureCookies });
@@ -100,8 +102,8 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
   const handleOwner = ownerRoutes({ db, owners, now, capacity, secureCookies, cancellations, publicOrigin });
   const reserve = db.prepare(`
     INSERT INTO bookings (request, session, name, email, lang, label, participant_type, class_type, check_in_code,
-      cancel_code, entry_source, replaces_booking)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      cancel_code, entry_source, replaces_booking, registered_on)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     WHERE ? < ? - ?
       AND (? IS NULL OR EXISTS (
         SELECT 1 FROM bookings AS previous WHERE previous.request = ?
@@ -259,7 +261,7 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
           sessionLabel(session, language), values.participant_type,
           session.children ? `${session.style} children` : `${session.style} adults`,
           randomBytes(24).toString('hex'), randomBytes(24).toString('hex'),
-          previous?.entry_source ?? 'website', previous?.request ?? null,
+          previous?.entry_source ?? 'website', previous?.request ?? null, oberurselDate(instant),
           instant.getTime(), session.start, cutoff, previous?.request ?? null, previous?.request ?? null,
           session.id.slice(0, 10), session.id, session.id, session.id, session.id, capacity);
       }

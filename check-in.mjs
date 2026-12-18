@@ -78,8 +78,8 @@ export function checkInRoutes({ db, waivers, now, gymKey, secureCookies }) {
   `);
   const cancelled = db.prepare('SELECT session FROM cancelled_sessions');
   const register = db.prepare(`
-    INSERT INTO bookings (request, session, name, email, lang, label, participant_type, class_type, check_in_code, entry_source, booking_channel)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'gym_qr', 'gym_qr'
+    INSERT INTO bookings (request, session, name, email, lang, label, participant_type, class_type, check_in_code, entry_source, booking_channel, registered_on)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'gym_qr', 'gym_qr', ?
     WHERE NOT EXISTS (SELECT 1 FROM cancelled_sessions WHERE session = ?)
     ON CONFLICT(request) DO NOTHING
   `);
@@ -151,7 +151,7 @@ export function checkInRoutes({ db, waivers, now, gymKey, secureCookies }) {
           (session.children && participantType !== 'minor') || !name || name.length > 100 ||
           email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return formPage(400, values);
       register.run(request, session.id, name, email, lang, sessionLabel(session, lang), participantType,
-        `${session.style} ${session.children ? 'children' : 'adults'}`, randomBytes(24).toString('hex'), session.id);
+        `${session.style} ${session.children ? 'children' : 'adults'}`, randomBytes(24).toString('hex'), today, session.id);
       const booking = registered.get(request);
       if (!booking || booking.session !== session.id || booking.name !== name || booking.email !== email ||
           booking.participant_type !== participantType || booking.lang !== lang) return formPage(400, values);

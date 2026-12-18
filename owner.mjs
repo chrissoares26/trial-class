@@ -3,6 +3,7 @@ import { readForm } from './http-form.mjs';
 import { escape } from './booking-page.mjs';
 import { attendanceLabel, outcomeRoutes } from './outcomes.mjs';
 import { repeatTrialRoutes } from './repeat-trials.mjs';
+import { pilotOutcomeRoutes } from './pilot-outcomes.mjs';
 import { oberurselDate, sessionLabel, upcomingSessions } from './timetable.mjs';
 
 const sessionAge = 8 * 60 * 60;
@@ -30,6 +31,14 @@ input:not([type=checkbox]),select{display:block;width:100%;margin-top:.25rem}
 button{color:white;background:#204a38;font-weight:700;cursor:pointer}
 a{color:inherit}
 li{overflow-wrap:anywhere}
+.report-source{margin-top:2rem}
+.report-scroll{overflow-x:auto}
+.report-scroll table{border-collapse:collapse;width:100%;margin-bottom:1rem}
+.report-scroll th,.report-scroll td{padding:.55rem .65rem;border-bottom:1px solid #b7c0ad;text-align:left}
+.report-scroll td{font-variant-numeric:tabular-nums}
+.report-filter{display:flex;align-items:end;gap:1rem;flex-wrap:wrap;margin-bottom:1rem}
+.report-filter label{margin:0}
+details{margin:.65rem 0}summary{cursor:pointer}
 :focus-visible{outline:3px solid #aa5020;outline-offset:3px}
 </style>
 <header>VIBES BJJ</header><main><h1>${title}</h1>${body}</main></html>`;
@@ -65,6 +74,7 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies, cancella
   const cookieName = secureCookies ? '__Secure-vibes-owner' : 'vibes-owner';
   const cookie = (value, age) => `${cookieName}=${value}; HttpOnly; SameSite=Strict; Path=/owner; Max-Age=${age}${secureCookies ? '; Secure' : ''}`;
 
+  const handlePilotOutcomes = pilotOutcomeRoutes({ db, html, redirect });
   const handleRepeats = repeatTrialRoutes({ db, html, redirect });
   const handleOutcomes = outcomeRoutes({ db, capacity, html, redirect });
   const rules = db.prepare('SELECT * FROM trial_session_rules');
@@ -121,6 +131,7 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies, cancella
       return res.writeHead(403).end();
     }
 
+    if (path === '/owner/pilot-outcomes') return handlePilotOutcomes(req, res, { url, auth, instant });
     if (path === '/owner/repeat-trials') return handleRepeats(req, res, auth);
     const outcomeMatch = /^\/owner\/outcomes\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.exec(path);
     if (outcomeMatch) return handleOutcomes(req, res, { match: outcomeMatch, auth, instant });
@@ -147,7 +158,7 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies, cancella
       const entries = selected ? roster.all(selected) : [];
       html(res, 200, 'Trial sessions', `
         <form method="post" action="/owner/logout">${csrf}<button>Sign out</button></form>
-        <p><a href="/owner/repeat-trials">Possible repeat trials</a></p>
+        <p><a href="/owner/repeat-trials">Possible repeat trials</a> · <a href="/owner/pilot-outcomes">Pilot outcomes</a></p>
         <form action="/owner">
           <label>Session<select name="session">${[...rosterOptions].map(([id, label]) =>
             `<option value="${escape(id)}"${id === selected ? ' selected' : ''}>${escape(label)}</option>`).join('')}</select></label>
