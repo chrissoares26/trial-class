@@ -23,6 +23,10 @@ SQLite defaults to `bookings.sqlite`. Set `BOOKING_DATABASE` to a persistent fil
 
 If email delivery fails, the visitor keeps their reserved spot and can retry from the response page. The retry uses the same Resend idempotency key.
 
+## Cancellation and rebooking
+
+New website confirmations include a private cancellation link. Opening it shows the booked session and a confirmation button. Confirming releases the place and offers a replacement session using the same participant details. Each cancellation can lead to one replacement, which receives its own confirmation and private links. Owners can still see the cancelled booking on the original roster, and the replacement points back to it. Earlier confirmation emails do not contain a cancellation link. Keep cancellation links out of access logs alongside check-in links.
+
 ## Check-in and waivers
 
 Set `CHECK_IN_GYM_KEY` to a generated value from `openssl rand -hex 24` and point the gym QR code at `/check-in?venue=<CHECK_IN_GYM_KEY>` on the booking origin. Guardian signing requires the gym QR link plus the private booking code; the gym signing session lasts 30 minutes. Keep the gym QR displayed at the gym and out of public web pages and access logs. Visitors can open the private link in their confirmation or enter its booking code after scanning the gym QR. The code grants access to that booking, so share it only with the participant or their guardian and keep it out of access logs. Older reservations keep their roster entries and do not have a check-in code from their original confirmation.

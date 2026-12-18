@@ -14,6 +14,7 @@ const words = {
     admitted: 'The team has admitted you to this session.',
     title: 'Trial check-in', code: 'Private booking code', find: 'Find my booking',
     hint: 'Use the booking code from your confirmation email.',
+    cancelled: 'This booking was cancelled.',
     missing: 'Booking not found. Check the code in your confirmation email.',
     guardian: 'A parent or guardian can sign at the gym using the check-in QR code.',
     unavailable: 'The digital waiver is unavailable. Please speak to the team at the gym.',
@@ -31,6 +32,7 @@ const words = {
     admitted: 'Das Team hat dich für diesen Termin zugelassen.',
     title: 'Check-in zum Probetraining', code: 'Persönlicher Buchungscode', find: 'Buchung finden',
     hint: 'Nutze den Buchungscode aus deiner Bestätigungs-E-Mail.',
+    cancelled: 'Diese Buchung wurde storniert.',
     missing: 'Buchung nicht gefunden. Prüfe den Code in deiner Bestätigungs-E-Mail.',
     guardian: 'Ein Elternteil oder eine sorgeberechtigte Person kann vor Ort über den Check-in-QR-Code unterschreiben.',
     unavailable: 'Die digitale Verzichtserklärung ist nicht verfügbar. Bitte sprich das Team im Studio an.',
@@ -79,10 +81,12 @@ export function checkInRoutes({ db, waivers, now, gymKey, secureCookies }) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'gym_qr') ON CONFLICT(request) DO NOTHING
   `);
   const registered = db.prepare("SELECT * FROM bookings WHERE request = ? AND entry_source = 'gym_qr'");
-  const markCheckIn = db.prepare('UPDATE bookings SET checked_in_at = ? WHERE request = ? AND checked_in_at IS NULL');
+  const markCheckIn = db.prepare('UPDATE bookings SET checked_in_at = ? WHERE request = ? AND checked_in_at IS NULL AND cancelled_at IS NULL');
   const sign = db.prepare(`
     INSERT INTO signed_waivers (booking, signer, signer_role, version, lang, wording, signed_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(booking) DO NOTHING
+    SELECT ?, ?, ?, ?, ?, ?, ? WHERE
+      EXISTS (SELECT 1 FROM bookings WHERE request = ? AND cancelled_at IS NULL)
+    ON CONFLICT(booking) DO NOTHING
   `);
 
   const gymCookie = 'vibes-gym';
@@ -180,6 +184,7 @@ export function checkInRoutes({ db, waivers, now, gymKey, secureCookies }) {
     if (!booking) return page(res, 404, lang, `<p>${words[lang].missing}</p>`);
     lang = booking.lang;
     const copy = words[lang];
+    if (booking.cancelled_at) return page(res, 410, lang, `<p>${copy.cancelled}</p>`);
     const role = booking.participant_type === 'minor' ? 'guardian' : 'adult';
     const waiver = waivers?.[role];
     const wording = waiver?.[lang];
@@ -203,7 +208,7 @@ export function checkInRoutes({ db, waivers, now, gymKey, secureCookies }) {
                  form.get('consent') === 'on') {
         const signer = role === 'adult' ? booking.name : form.get('signer')?.trim();
         if (!signer || signer.length > 100) return page(res, 400, lang, `<p>${copy.invalid}</p><a href="${url.pathname}">${copy.title}</a>`);
-        sign.run(booking.request, signer, role, waiver.version, lang, wording, now().toISOString());
+        sign.run(booking.request, signer, role, waiver.version, lang, wording, now().toISOString(), booking.request);
       } else {
         return page(res, 400, lang, `<p>${copy.invalid}</p><a href="${url.pathname}">${copy.title}</a>`);
       }

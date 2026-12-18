@@ -293,3 +293,85 @@ test('gym QR walk-ins sign waivers and only staff can admit them after online bo
   assert.equal(emails.length, 1);
   assert.equal(emails[0].to, 'taylor@example.com');
 });
+
+test('private cancellation safely frees one slot and rebooking keeps one linked reservation', async t => {
+  const { url, emails } = await start(t, {
+    publicOrigin: 'https://trials.example.com',
+    owners: { alex: 'test-secret-for-alex' },
+  });
+  const original = await form(url, 'en');
+  assert.equal((await book(url, original)).status, 201);
+  const links = emails[0].text.match(/\/cancel\/[a-f0-9]{48}/g);
+  const checkInPath = emails[0].text.match(/\/check-in\/[a-f0-9]{48}/)[0];
+  assert.equal(links.length, 1);
+  const cancel = url + links[0];
+  const sibling = await form(url, 'en');
+  sibling.set('session', '2026-12-21-1930');
+  sibling.set('name', 'Second Participant');
+  assert.equal((await book(url, sibling)).status, 201);
+
+  assert.equal((await fetch(cancel)).status, 200);
+  assert.equal((await book(url, await form(url, 'en'))).status, 409);
+  assert.equal((await fetch(`${url}/cancel/${'0'.repeat(48)}`, { method: 'POST' })).status, 404);
+  const cancelBooking = () => fetch(cancel, { method: 'POST', redirect: 'manual' });
+  assert.equal((await cancelBooking()).status, 303);
+  assert.equal((await cancelBooking()).status, 303);
+  assert.equal((await book(url, original)).status, 409);
+  assert.equal((await fetch(url + checkInPath)).status, 410);
+
+  const replacementVisitor = await form(url, 'en');
+  assert.equal((await book(url, replacementVisitor)).status, 201);
+  assert.equal((await cancelBooking()).status, 303);
+  const nextVisitor = await form(url, 'en');
+  assert.equal((await book(url, nextVisitor)).status, 409);
+  nextVisitor.set('session', sibling.get('session'));
+  assert.equal((await book(url, nextVisitor)).status, 409);
+
+  const cancelledPage = await (await fetch(cancel)).text();
+  const rebook = url + cancelledPage.match(/href="([^"]+)">Choose another session/)[1];
+  const rebookPage = await (await fetch(rebook)).text();
+  const rebookRequest = rebookPage.match(/name="request" value="([^"]+)"/)[1];
+  const secondRequest = (await (await fetch(rebook)).text()).match(/name="request" value="([^"]+)"/)[1];
+  function changeReservation(session, request) {
+    return fetch(rebook, { method: 'POST', body: new URLSearchParams({
+      session, request,
+      name: 'Tampered participant', email: 'wrong@example.com',
+    }) });
+  }
+  const attempts = await Promise.all([
+    changeReservation('2026-12-23-1800', rebookRequest),
+    changeReservation('2026-12-23-1930', secondRequest),
+  ]);
+  assert.deepEqual(attempts.map(response => response.status).sort(), [201, 409]);
+  const winningSession = attempts[0].status === 201 ? '2026-12-23-1800' : '2026-12-23-1930';
+  assert.match(emails.at(-1).text, /\/cancel\/[a-f0-9]{48}/);
+  assert.equal(emails.at(-1).to, 'taylor@example.com');
+
+  const cookie = await signIn(url, 'alex');
+  const moved = await (await fetch(`${url}/owner?session=${winningSession}`, { headers: { cookie } })).text();
+  assert.match(moved, /Taylor Example[^]*Rebooked from[^]*Website/);
+  const cancelled = await (await fetch(`${url}/owner?session=2026-12-21-1800`, { headers: { cookie } })).text();
+  assert.match(cancelled, /Taylor Example[^]*Cancelled/);
+});
+
+test('the original rebooking link recovers a failed replacement email', async t => {
+  const deliveries = [];
+  const { url } = await start(t, {
+    publicOrigin: 'https://trials.example.com',
+    sendConfirmation: async (email, key) => {
+      deliveries.push({ email, key });
+      if (deliveries.length === 2) throw new Error('Temporary failure');
+    },
+  });
+  assert.equal((await book(url, await form(url, 'en'))).status, 201);
+  const cancel = url + deliveries[0].email.text.match(/\/cancel\/[a-f0-9]{48}/)[0];
+  await fetch(cancel, { method: 'POST' });
+  const rebook = `${cancel}/rebook`;
+  const requestId = async () => (await (await fetch(rebook)).text()).match(/name="request" value="([^"]+)"/)[1];
+  const request = await requestId();
+  const body = new URLSearchParams({ request, session: '2026-12-23-1800' });
+  assert.equal((await fetch(rebook, { method: 'POST', body })).status, 503);
+  assert.equal(await requestId(), request);
+  assert.equal((await fetch(rebook, { method: 'POST', body })).status, 201);
+  assert.equal(deliveries[1].key, deliveries[2].key);
+});

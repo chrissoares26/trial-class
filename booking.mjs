@@ -36,13 +36,15 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
     CREATE TABLE IF NOT EXISTS blocked_trial_dates (date TEXT PRIMARY KEY NOT NULL);
   `);
   const columns = new Set(db.prepare('PRAGMA table_info(bookings)').all().map(row => row.name));
-  for (const column of ['participant_type', 'class_type', 'check_in_code', 'checked_in_at']) {
+  for (const column of ['participant_type', 'class_type', 'check_in_code', 'checked_in_at', 'cancel_code', 'cancelled_at', 'replaces_booking']) {
     if (!columns.has(column)) db.exec(`ALTER TABLE bookings ADD COLUMN ${column} TEXT`);
   }
   if (!columns.has('entry_source')) db.exec("ALTER TABLE bookings ADD COLUMN entry_source TEXT NOT NULL DEFAULT 'website'");
   if (!columns.has('admitted_at')) db.exec('ALTER TABLE bookings ADD COLUMN admitted_at TEXT');
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS bookings_check_in_code ON bookings(check_in_code);
+    CREATE UNIQUE INDEX IF NOT EXISTS bookings_cancel_code ON bookings(cancel_code);
+    CREATE UNIQUE INDEX IF NOT EXISTS bookings_replaces_booking ON bookings(replaces_booking);
     CREATE TABLE IF NOT EXISTS signed_waivers (
       booking TEXT PRIMARY KEY NOT NULL REFERENCES bookings(request),
       signer TEXT NOT NULL,
@@ -57,22 +59,26 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
   const handleCheckIn = checkInRoutes({ db, waivers, now, gymKey, secureCookies });
   const counts = db.prepare(`
     SELECT session, count(*) AS total FROM bookings
-    WHERE entry_source = 'website' OR admitted_at IS NOT NULL GROUP BY session
+    WHERE cancelled_at IS NULL AND (entry_source = 'website' OR admitted_at IS NOT NULL) GROUP BY session
   `);
   const rules = db.prepare('SELECT * FROM trial_session_rules');
   const blockedDates = db.prepare('SELECT date FROM blocked_trial_dates');
   const handleOwner = ownerRoutes({ db, owners, now, capacity, secureCookies });
   const reserve = db.prepare(`
-    INSERT INTO bookings (request, session, name, email, lang, label, participant_type, class_type, check_in_code)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+    INSERT INTO bookings (request, session, name, email, lang, label, participant_type, class_type, check_in_code,
+      cancel_code, entry_source, replaces_booking)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     WHERE ? < ? - ?
       AND NOT EXISTS (SELECT 1 FROM blocked_trial_dates WHERE date = ?)
       AND coalesce((SELECT eligible FROM trial_session_rules WHERE session = ?), 1) = 1
-      AND (SELECT count(*) FROM bookings WHERE session = ? AND (entry_source = 'website' OR admitted_at IS NOT NULL)) <
+      AND (SELECT count(*) FROM bookings WHERE session = ? AND cancelled_at IS NULL AND (entry_source = 'website' OR admitted_at IS NOT NULL)) <
         coalesce((SELECT capacity FROM trial_session_rules WHERE session = ?), ?)
-    ON CONFLICT(request) DO NOTHING
+    ON CONFLICT DO NOTHING
   `);
   const find = db.prepare('SELECT * FROM bookings WHERE request = ?');
+  const findByCancelCode = db.prepare("SELECT * FROM bookings WHERE cancel_code = ? AND entry_source = 'website'");
+  const findReplacement = db.prepare('SELECT * FROM bookings WHERE replaces_booking = ?');
+  const cancel = db.prepare('UPDATE bookings SET cancelled_at = ? WHERE request = ? AND cancelled_at IS NULL');
   const emailed = db.prepare('UPDATE bookings SET emailed = 1 WHERE request = ?');
   const sending = new Map();
 
@@ -103,7 +109,13 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
 
   const server = createServer(async (req, res) => {
     const page = (status, language, options) => {
-      res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.writeHead(status, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+        'X-Frame-Options': 'DENY',
+        'X-Robots-Tag': 'noindex',
+      });
       res.end(bookingPage(language, options));
     };
     try {
@@ -116,13 +128,46 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
         await handleCheckIn(req, res, url);
         return;
       }
-      if (url.pathname !== '/') {
+      const cancelPath = /^\/cancel\/([a-f0-9]{48})(\/rebook)?$/.exec(url.pathname);
+      const previous = cancelPath ? findByCancelCode.get(cancelPath[1]) : undefined;
+      if (url.pathname !== '/' && !previous) {
         res.writeHead(404).end();
         return;
       }
+
+      if (previous && !cancelPath[2]) {
+        if (req.method === 'POST') {
+          if (req.headers['sec-fetch-site'] === 'cross-site') return res.writeHead(403).end();
+          cancel.run(now().toISOString(), previous.request);
+          res.writeHead(303, { Location: url.pathname, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }).end();
+        } else if (req.method === 'GET') {
+          page(200, previous.lang, {
+            outcome: previous.cancelled_at ? 'cancelled' : 'cancel',
+            values: previous,
+            action: url.pathname,
+          });
+        } else {
+          res.writeHead(405, { Allow: 'GET, POST' }).end();
+        }
+        return;
+      }
+
+      if (previous && !previous.cancelled_at) return res.writeHead(409).end();
+      const action = url.pathname;
+      const pageLanguage = previous?.lang ?? languageFor(url.searchParams.get('lang'));
+      const sessionOptions = () => availableSessions(now()).filter(session =>
+        !previous || previous.participant_type === 'minor' || !session.children);
       if (req.method === 'GET') {
-        page(200, languageFor(url.searchParams.get('lang')), {
-          sessions: availableSessions(now()), request: randomUUID(),
+        const replacement = previous && findReplacement.get(previous.request);
+        if (replacement && !replacement.cancelled_at && !replacement.emailed) {
+          page(200, pageLanguage, {
+            outcome: 'pending', request: replacement.request, values: replacement, action, previous,
+          });
+          return;
+        }
+        page(200, pageLanguage, {
+          outcome: replacement ? 'alreadyRebooked' : undefined,
+          sessions: sessionOptions(), request: randomUUID(), action, previous,
         });
         return;
       }
@@ -132,17 +177,17 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
       }
       const form = await readForm(req, res);
       if (!form) return;
-      const language = languageFor(form.get('lang'));
+      const language = previous?.lang ?? languageFor(form.get('lang'));
       const id = form.get('request') ?? '';
       const values = {
         session: form.get('session') ?? '',
-        name: form.get('name')?.trim() ?? '',
-        email: form.get('email')?.trim() ?? '',
+        name: previous?.name ?? form.get('name')?.trim() ?? '',
+        email: previous?.email ?? form.get('email')?.trim() ?? '',
         lang: language,
-        participant_type: form.get('participantType') ?? (find.get(id)?.participant_type === null ? 'adult' : ''),
+        participant_type: previous?.participant_type ?? form.get('participantType') ?? (find.get(id)?.participant_type === null ? 'adult' : ''),
       };
       const retryForm = (status, outcome) => page(status, language, {
-        outcome, request: randomUUID(), sessions: availableSessions(now()), values,
+        outcome, request: randomUUID(), sessions: sessionOptions(), values, previous, action,
       });
       if (!['adult', 'minor'].includes(values.participant_type) || !requestIdPattern.test(id) || !values.name || values.name.length > 100 ||
           values.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email)) {
@@ -150,6 +195,11 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
         return;
       }
 
+      const replacement = previous && findReplacement.get(previous.request);
+      if (replacement && replacement.request !== id) {
+        page(409, language, { outcome: 'alreadyRebooked', previous, action });
+        return;
+      }
       const instant = now();
       const session = upcomingSessions(instant).find(candidate => candidate.id === values.session);
       if (session?.children && values.participant_type !== 'minor') {
@@ -161,11 +211,14 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
         reserve.run(id, values.session, values.name, values.email, language,
           sessionLabel(session, language), values.participant_type,
           session.children ? `${session.style} children` : `${session.style} adults`,
-          randomBytes(24).toString('hex'), instant.getTime(), session.start, cutoff,
+          randomBytes(24).toString('hex'), randomBytes(24).toString('hex'),
+          previous?.entry_source ?? 'website', previous?.request ?? null,
+          instant.getTime(), session.start, cutoff,
           session.id.slice(0, 10), session.id, session.id, session.id, capacity);
       }
       const booking = find.get(id);
-      if (!booking || booking.entry_source !== 'website' || Object.entries(values).some(([field, value]) => (booking[field] ?? (field === 'participant_type' ? 'adult' : null)) !== value)) {
+      if (!booking || booking.cancelled_at || booking.entry_source !== 'website' ||
+          booking.replaces_booking !== (previous?.request ?? null) || Object.entries(values).some(([field, value]) => (booking[field] ?? (field === 'participant_type' ? 'adult' : null)) !== value)) {
         retryForm(409, 'unavailable');
         return;
       }
@@ -174,7 +227,7 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
         try {
           await deliver(booking);
         } catch {
-          page(503, language, { outcome: 'pending', request: id, values: booking });
+          page(503, language, { outcome: 'pending', request: id, values: booking, action, previous });
           return;
         }
       }

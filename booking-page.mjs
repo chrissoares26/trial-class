@@ -7,6 +7,8 @@ export const copy = {
     submit: 'Probetraining buchen', empty: 'Aktuell sind keine Termine verfügbar.',
     participant: 'Teilnehmende Person', adult: 'Volljährig', minor: 'Unter 18 Jahre',
     checkIn: 'Persönlicher Check-in', code: 'Buchungscode für den Check-in vor Ort',
+    cancel: 'Buchung stornieren', cancelled: 'Buchung storniert', rebook: 'Anderen Termin wählen',
+    alreadyRebooked: 'Für diese Buchung wurde bereits ein Ersatztermin gewählt.',
     confirmed: 'Buchung bestätigt', sent: 'Die Bestätigung wurde per E-Mail verschickt.',
     invalid: 'Bitte prüfe deine Angaben und versuche es erneut.',
     unavailable: 'Dieser Termin ist nicht mehr verfügbar. Bitte wähle einen anderen.',
@@ -21,6 +23,8 @@ export const copy = {
     submit: 'Book my trial', empty: 'There are no sessions available right now.',
     participant: 'Participant', adult: 'Adult', minor: 'Under 18',
     checkIn: 'Personal check-in', code: 'Booking code for check-in at the gym',
+    cancel: 'Cancel booking', cancelled: 'Booking cancelled', rebook: 'Choose another session',
+    alreadyRebooked: 'A replacement session has already been booked.',
     confirmed: 'Booking confirmed', sent: 'We sent your confirmation by email.',
     invalid: 'Check your details and try again.',
     unavailable: 'This session is no longer available. Please choose another.',
@@ -36,29 +40,37 @@ const escapes = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&
 export const escape = value => String(value).replace(/[&<>"']/g, char => escapes[char]);
 const hidden = (name, value) => `<input type="hidden" name="${name}" value="${escape(value)}">`;
 
-export function bookingPage(language, { sessions = [], values = {}, request, outcome } = {}) {
+export function bookingPage(language, { sessions = [], values = {}, request, outcome, action = "/", previous } = {}) {
   const words = copy[language];
-  const title = outcome === 'confirmed' ? words.confirmed : words.title;
+  const title = ['confirmed', 'cancel', 'cancelled'].includes(outcome) ? words[outcome] : words.title;
+  const sessionDetails = values.label ? `<p><strong>${escape(values.label)}</strong></p>` : '';
   let content = `<p>${words.intro}</p>`;
-  if (outcome === 'confirmed') {
+  if (outcome === 'cancel') {
+    content = `${sessionDetails}<form method="post" action="${escape(action)}"><button>${words.cancel}</button></form>`;
+  } else if (outcome === 'cancelled') {
+    content = `${sessionDetails}<a href="${escape(action)}/rebook">${words.rebook}</a>`;
+  } else if (outcome === 'alreadyRebooked') {
+    content = `<p role="status">${words.alreadyRebooked}</p>`;
+  } else if (outcome === 'confirmed') {
     content = `<p>${words.sent}</p><p><strong>${escape(values.label)}</strong></p><p>${words.arrival}</p><p>${words.clothing}</p><a href="/?lang=${language}">${words.back}</a>`;
   } else if (outcome === 'pending') {
     content = `<p role="alert">${words.pending}</p><p><strong>${escape(values.label)}</strong></p>
-      <form method="post">${hidden('lang', language)}${hidden('request', request)}
+      <form method="post" action="${escape(action)}">${hidden('lang', language)}${hidden('request', request)}
       ${hidden('participantType', values.participant_type ?? 'adult')}${hidden('session', values.session)}${hidden('name', values.name)}${hidden('email', values.email)}
       <button>${words.retry}</button></form>`;
   } else {
     if (outcome) content += `<p class="error" role="alert">${words[outcome]}</p>`;
     content += sessions.length ? `
-      <form method="post" action="/">${hidden('lang', language)}${hidden('request', request)}
+      <form method="post" action="${escape(action)}">${hidden('lang', language)}${hidden('request', request)}
         <label>${words.session}<select name="session" required>${sessions.map(session =>
           `<option value="${session.id}"${session.id === values.session ? ' selected' : ''}>${escape(sessionLabel(session, language))}</option>`).join('')}</select></label>
+        ${previous ? `<p><strong>${escape(previous.name)}</strong></p>` : `
         <label>${words.participant}<select name="participantType">
           <option value="adult">${words.adult}</option>
           <option value="minor"${values.participant_type === 'minor' ? ' selected' : ''}>${words.minor}</option>
         </select></label>
         <label>${words.name}<input name="name" required maxlength="100" value="${escape(values.name ?? '')}"></label>
-        <label>${words.email}<input name="email" type="email" autocomplete="email" required maxlength="254" value="${escape(values.email ?? '')}"></label>
+        <label>${words.email}<input name="email" type="email" autocomplete="email" required maxlength="254" value="${escape(values.email ?? '')}"></label>`}
         <button>${words.submit}</button>
       </form>` : `<p>${words.empty}</p>`;
   }
@@ -92,10 +104,10 @@ footer{border-top:1px solid var(--line);padding:1.25rem clamp(1.25rem,6vw,5rem);
 .error{color:#8e2c1e}
 @media(max-width:44rem){main{grid-template-columns:1fr}}
 </style>
-<header><span class="brand">VIBES BJJ</span><nav aria-label="${language === 'de' ? 'Sprache' : 'Language'}">
+<header><span class="brand">VIBES BJJ</span>${action === '/' ? `<nav aria-label="${language === 'de' ? 'Sprache' : 'Language'}">
 <a href="/?lang=de" lang="de" aria-label="Deutsch"${language === 'de' ? ' aria-current="page"' : ''}>DE</a>
 <a href="/?lang=en" lang="en" aria-label="English"${language === 'en' ? ' aria-current="page"' : ''}>EN</a>
-</nav></header>
+</nav>` : ''}</header>
 <main><h1>${title}</h1><section class="booking">${content}</section></main>
 <footer>${address}</footer>
 </html>`;
@@ -107,6 +119,9 @@ export function confirmationEmail(booking, publicOrigin) {
   if (booking.check_in_code) {
     if (publicOrigin) instructions.push(`${words.checkIn}\n${publicOrigin}/check-in/${booking.check_in_code}`);
     instructions.push(`${words.code}\n${booking.check_in_code}`);
+  }
+  if (publicOrigin && booking.cancel_code) {
+    instructions.push(`${words.cancel}\n${publicOrigin}/cancel/${booking.cancel_code}`);
   }
   return {
     to: booking.email,

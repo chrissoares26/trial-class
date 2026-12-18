@@ -67,9 +67,12 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
   const blocks = db.prepare('SELECT date FROM blocked_trial_dates ORDER BY date');
   const savedSessions = db.prepare('SELECT session, min(label) AS label FROM bookings GROUP BY session ORDER BY session DESC');
   const roster = db.prepare(`
-    SELECT request, bookings.name, email, class_type, checked_in_at, entry_source, admitted_at, signer, signer_role, version, signed_at
+    SELECT bookings.request, bookings.name, bookings.email, bookings.class_type, bookings.checked_in_at,
+      bookings.entry_source, bookings.admitted_at, bookings.cancelled_at, previous.label AS previous_label,
+      signer, signer_role, version, signed_at
     FROM bookings LEFT JOIN signed_waivers ON signed_waivers.booking = bookings.request
-    WHERE session = ? ORDER BY bookings.name
+    LEFT JOIN bookings AS previous ON previous.request = bookings.replaces_booking
+    WHERE bookings.session = ? ORDER BY bookings.name
   `);
   const admitWalkIn = db.prepare(`
     UPDATE bookings SET admitted_at = coalesce(admitted_at, ?)
@@ -140,9 +143,10 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
           <section><h2>Session roster</h2>
             ${entries.length ? `<ul>${entries.map(entry =>
               `<li><strong>${escape(entry.name)}</strong> · ${escape(entry.email)}${entry.class_type ? ` · ${escape(entry.class_type)}` : ''}
+              ${entry.previous_label ? ` · Rebooked from ${escape(entry.previous_label)} · Website` : ''}
               ${entry.entry_source === 'gym_qr'
                 ? ` · Gym QR · ${entry.admitted_at ? 'Admitted' : 'Awaiting admission'}`
-                : entry.checked_in_at ? ' · Checked in' : ''} · Unresolved
+                : entry.checked_in_at ? ' · Checked in' : ''} · ${entry.cancelled_at ? 'Cancelled' : 'Unresolved'}
               ${entry.version ? `<br>Waiver ${escape(entry.version)} · ${escape(entry.signer)} (${escape(entry.signer_role)}) · ${escape(entry.signed_at)}` : ''}
               ${entry.entry_source === 'gym_qr' && entry.version && !entry.admitted_at && date === oberurselDate(instant)
                 ? `<form method="post" action="/owner/admit-walk-in">${csrf}${sessionField}
