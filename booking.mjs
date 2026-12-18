@@ -4,11 +4,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { bookingPage, confirmationEmail } from './booking-page.mjs';
 import { sessionLabel, upcomingSessions } from './timetable.mjs';
 
+import { readForm } from './http-form.mjs';
+import { ownerRoutes } from './owner.mjs';
+
 const cutoff = 2 * 60 * 60 * 1000;
 const languageFor = value => value === 'en' ? 'en' : 'de';
 const requestIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
-export function createBookingServer({ databasePath, now = () => new Date(), capacity, sendConfirmation }) {
+export function createBookingServer({ databasePath, now = () => new Date(), capacity, sendConfirmation, owners = {}, secureCookies = false }) {
   if (!Number.isSafeInteger(capacity) || capacity < 1) throw new Error('Capacity must be a positive integer');
   const db = new DatabaseSync(databasePath, { timeout: 5000 });
   db.exec(`
@@ -22,13 +25,25 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
       emailed INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS bookings_session ON bookings(session);
+    CREATE TABLE IF NOT EXISTS trial_session_rules (
+      session TEXT PRIMARY KEY NOT NULL,
+      eligible INTEGER NOT NULL,
+      capacity INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS blocked_trial_dates (date TEXT PRIMARY KEY NOT NULL);
   `);
   const counts = db.prepare('SELECT session, count(*) AS total FROM bookings GROUP BY session');
+  const rules = db.prepare('SELECT * FROM trial_session_rules');
+  const blockedDates = db.prepare('SELECT date FROM blocked_trial_dates');
+  const handleOwner = ownerRoutes({ db, owners, now, capacity, secureCookies });
   const reserve = db.prepare(`
     INSERT INTO bookings (request, session, name, email, lang, label)
     SELECT ?, ?, ?, ?, ?, ?
     WHERE ? < ? - ?
-      AND (SELECT count(*) FROM bookings WHERE session = ?) < ?
+      AND NOT EXISTS (SELECT 1 FROM blocked_trial_dates WHERE date = ?)
+      AND coalesce((SELECT eligible FROM trial_session_rules WHERE session = ?), 1) = 1
+      AND (SELECT count(*) FROM bookings WHERE session = ?) <
+        coalesce((SELECT capacity FROM trial_session_rules WHERE session = ?), ?)
     ON CONFLICT(request) DO NOTHING
   `);
   const find = db.prepare('SELECT * FROM bookings WHERE request = ?');
@@ -37,8 +52,15 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
 
   function availableSessions(instant) {
     const totals = new Map(counts.all().map(row => [row.session, row.total]));
-    return upcomingSessions(instant).filter(session =>
-      instant.getTime() < session.start - cutoff && (totals.get(session.id) ?? 0) < capacity);
+    const bySession = new Map(rules.all().map(rule => [rule.session, rule]));
+    const blocked = new Set(blockedDates.all().map(row => row.date));
+    return upcomingSessions(instant).filter(session => {
+      const rule = bySession.get(session.id);
+      return instant.getTime() < session.start - cutoff
+        && !blocked.has(session.id.slice(0, 10))
+        && (rule?.eligible ?? true)
+        && (totals.get(session.id) ?? 0) < (rule?.capacity ?? capacity);
+    });
   }
 
   async function deliver(booking) {
@@ -60,6 +82,10 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
     };
     try {
       const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/owner' || url.pathname.startsWith('/owner/')) {
+        await handleOwner(req, res, url);
+        return;
+      }
       if (url.pathname !== '/') {
         res.writeHead(404).end();
         return;
@@ -74,20 +100,8 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
         res.writeHead(405, { Allow: 'GET, POST' }).end();
         return;
       }
-      if (req.headers['content-type']?.split(';')[0] !== 'application/x-www-form-urlencoded') {
-        res.writeHead(415).end();
-        return;
-      }
-
-      let body = '';
-      for await (const chunk of req) {
-        body += chunk;
-        if (body.length > 8192) {
-          res.writeHead(413, { Connection: 'close' }).end();
-          return;
-        }
-      }
-      const form = new URLSearchParams(body);
+      const form = await readForm(req, res);
+      if (!form) return;
       const language = languageFor(form.get('lang'));
       const id = form.get('request') ?? '';
       const values = {
@@ -110,7 +124,8 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
       if (session) {
         // A single SQLite write statement checks capacity and reserves the spot atomically.
         reserve.run(id, values.session, values.name, values.email, language,
-          sessionLabel(session, language), instant.getTime(), session.start, cutoff, session.id, capacity);
+          sessionLabel(session, language), instant.getTime(), session.start, cutoff,
+          session.id.slice(0, 10), session.id, session.id, session.id, capacity);
       }
       const booking = find.get(id);
       if (!booking || Object.entries(values).some(([field, value]) => booking[field] !== value)) {

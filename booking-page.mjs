@@ -29,7 +29,7 @@ export const copy = {
 
 const address = 'VIBES BJJ · Zimmersmühlenweg 14–18 · 61440 Oberursel';
 const escapes = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-const escape = value => String(value).replace(/[&<>"']/g, char => escapes[char]);
+export const escape = value => String(value).replace(/[&<>"']/g, char => escapes[char]);
 const hidden = (name, value) => `<input type="hidden" name="${name}" value="${escape(value)}">`;
 
 export function bookingPage(language, { sessions = [], values = {}, request, outcome } = {}) {

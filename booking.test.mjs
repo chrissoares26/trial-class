@@ -97,3 +97,64 @@ test('published children’s class and local start times appear across the sprin
   assert.equal((await book(url, body)).status, 201);
   assert.match(emails[0].text, /07:00 · Gi Adults/);
 });
+
+async function signIn(url, username) {
+  const response = await fetch(`${url}/owner/login`, {
+    method: 'POST', redirect: 'manual',
+    body: new URLSearchParams({ username, password: `test-secret-for-${username}` }),
+  });
+  assert.equal(response.status, 303);
+  return response.headers.get('set-cookie').split(';')[0];
+}
+
+test('both owners can manage the same roster while visitors cannot access it', async t => {
+  const { url } = await start(t, {
+    owners: { alex: 'test-secret-for-alex', sam: 'test-secret-for-sam' },
+  });
+  assert.equal((await fetch(`${url}/owner`, { redirect: 'manual' })).status, 303);
+  assert.equal((await fetch(`${url}/owner/availability`, { method: 'POST' })).status, 403);
+  const stale = await form(url, 'en');
+  const alex = await signIn(url, 'alex');
+  const sam = await signIn(url, 'sam');
+  const denied = await fetch(`${url}/owner/login`, {
+    method: 'POST', redirect: 'manual',
+    body: new URLSearchParams({ username: 'alex', password: 'test-secret-for-sam' }),
+  });
+  assert.equal(denied.status, 401);
+  assert.equal(denied.headers.get('set-cookie'), null);
+  const missingCsrf = await fetch(`${url}/owner/dates`, {
+    method: 'POST', headers: { cookie: alex },
+    body: new URLSearchParams({ date: '2026-12-21', blocked: 'on' }),
+  });
+  assert.equal(missingCsrf.status, 403);
+  async function dashboard(cookie) {
+    return (await fetch(`${url}/owner?session=2026-12-21-1800`, { headers: { cookie } })).text();
+  }
+  async function change(cookie, path, values) {
+    const csrf = (await dashboard(cookie)).match(/name="csrf" value="([^"]+)"/)[1];
+    return fetch(`${url}/owner/${path}`, {
+      method: 'POST', redirect: 'manual', headers: { cookie },
+      body: new URLSearchParams({ ...values, csrf }),
+    });
+  }
+  const session = stale.get('session');
+  assert.equal((await change(alex, 'availability', { session, capacity: '2' })).status, 303);
+  assert.equal((await book(url, stale)).status, 409);
+  assert.equal((await change(sam, 'availability', { session, capacity: '2', eligible: 'on' })).status, 303);
+  assert.equal((await change(alex, 'dates', { date: '2026-12-21', blocked: 'on' })).status, 303);
+  assert.doesNotMatch(await (await fetch(url)).text(), /2026-12-21-1800/);
+  assert.equal((await book(url, stale)).status, 409);
+  assert.equal((await change(sam, 'dates', { date: '2026-12-21' })).status, 303);
+  assert.equal((await book(url, stale)).status, 201);
+  const second = await form(url, 'en');
+  second.set('name', 'Second Participant');
+  assert.equal((await book(url, second)).status, 201);
+  assert.equal((await book(url, await form(url, 'en'))).status, 409);
+  for (const cookie of [alex, sam]) {
+    const roster = await dashboard(cookie);
+    assert.match(roster, /Taylor Example/);
+    assert.match(roster, /Second Participant/);
+    assert.match(roster, /Unresolved/);
+  }
+  assert.doesNotMatch(await (await fetch(url)).text(), /Taylor Example/);
+});
