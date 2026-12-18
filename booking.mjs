@@ -8,6 +8,7 @@ import { readForm } from './http-form.mjs';
 import { ownerRoutes } from './owner.mjs';
 
 import { checkInRoutes } from './check-in.mjs';
+import { sessionCancellations } from './session-cancellation.mjs';
 
 const cutoff = 2 * 60 * 60 * 1000;
 const languageFor = value => value === 'en' ? 'en' : 'de';
@@ -54,6 +55,17 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
       wording TEXT NOT NULL,
       signed_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS cancelled_sessions (
+      session TEXT PRIMARY KEY NOT NULL,
+      label TEXT NOT NULL,
+      cancelled_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS session_cancellation_notices (
+      booking TEXT PRIMARY KEY NOT NULL REFERENCES bookings(request),
+      origin TEXT NOT NULL,
+      first_attempt_at INTEGER,
+      sent_at TEXT
+    );
     COMMIT;
   `);
   const handleCheckIn = checkInRoutes({ db, waivers, now, gymKey, secureCookies });
@@ -63,13 +75,16 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
   `);
   const rules = db.prepare('SELECT * FROM trial_session_rules');
   const blockedDates = db.prepare('SELECT date FROM blocked_trial_dates');
-  const handleOwner = ownerRoutes({ db, owners, now, capacity, secureCookies });
+  const cancelledSessions = db.prepare('SELECT session FROM cancelled_sessions');
+  const cancellations = sessionCancellations({ db, now, publicOrigin, sendConfirmation });
+  const handleOwner = ownerRoutes({ db, owners, now, capacity, secureCookies, cancellations, publicOrigin });
   const reserve = db.prepare(`
     INSERT INTO bookings (request, session, name, email, lang, label, participant_type, class_type, check_in_code,
       cancel_code, entry_source, replaces_booking)
     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     WHERE ? < ? - ?
       AND NOT EXISTS (SELECT 1 FROM blocked_trial_dates WHERE date = ?)
+      AND NOT EXISTS (SELECT 1 FROM cancelled_sessions WHERE session = ?)
       AND coalesce((SELECT eligible FROM trial_session_rules WHERE session = ?), 1) = 1
       AND (SELECT count(*) FROM bookings WHERE session = ? AND cancelled_at IS NULL AND (entry_source = 'website' OR admitted_at IS NOT NULL)) <
         coalesce((SELECT capacity FROM trial_session_rules WHERE session = ?), ?)
@@ -85,11 +100,13 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
   function availableSessions(instant) {
     const totals = new Map(counts.all().map(row => [row.session, row.total]));
     const bySession = new Map(rules.all().map(rule => [rule.session, rule]));
+    const cancelled = new Set(cancelledSessions.all().map(row => row.session));
     const blocked = new Set(blockedDates.all().map(row => row.date));
     return upcomingSessions(instant).filter(session => {
       const rule = bySession.get(session.id);
       return instant.getTime() < session.start - cutoff
         && !blocked.has(session.id.slice(0, 10))
+        && !cancelled.has(session.id)
         && (rule?.eligible ?? true)
         && (totals.get(session.id) ?? 0) < (rule?.capacity ?? capacity);
     });
@@ -156,7 +173,7 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
       const action = url.pathname;
       const pageLanguage = previous?.lang ?? languageFor(url.searchParams.get('lang'));
       const sessionOptions = () => availableSessions(now()).filter(session =>
-        !previous || previous.participant_type === 'minor' || !session.children);
+        previous?.participant_type !== 'adult' || !session.children);
       if (req.method === 'GET') {
         const replacement = previous && findReplacement.get(previous.request);
         if (replacement && !replacement.cancelled_at && !replacement.emailed) {
@@ -214,7 +231,7 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
           randomBytes(24).toString('hex'), randomBytes(24).toString('hex'),
           previous?.entry_source ?? 'website', previous?.request ?? null,
           instant.getTime(), session.start, cutoff,
-          session.id.slice(0, 10), session.id, session.id, session.id, capacity);
+          session.id.slice(0, 10), session.id, session.id, session.id, session.id, capacity);
       }
       const booking = find.get(id);
       if (!booking || booking.cancelled_at || booking.entry_source !== 'website' ||

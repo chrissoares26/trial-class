@@ -7,6 +7,7 @@ export const copy = {
     submit: 'Probetraining buchen', empty: 'Aktuell sind keine Termine verfügbar.',
     participant: 'Teilnehmende Person', adult: 'Volljährig', minor: 'Unter 18 Jahre',
     checkIn: 'Persönlicher Check-in', code: 'Buchungscode für den Check-in vor Ort',
+    sessionCancelled: 'Termin abgesagt',
     cancel: 'Buchung stornieren', cancelled: 'Buchung storniert', rebook: 'Anderen Termin wählen',
     alreadyRebooked: 'Für diese Buchung wurde bereits ein Ersatztermin gewählt.',
     confirmed: 'Buchung bestätigt', sent: 'Die Bestätigung wurde per E-Mail verschickt.',
@@ -23,6 +24,7 @@ export const copy = {
     submit: 'Book my trial', empty: 'There are no sessions available right now.',
     participant: 'Participant', adult: 'Adult', minor: 'Under 18',
     checkIn: 'Personal check-in', code: 'Booking code for check-in at the gym',
+    sessionCancelled: 'Session cancelled',
     cancel: 'Cancel booking', cancelled: 'Booking cancelled', rebook: 'Choose another session',
     alreadyRebooked: 'A replacement session has already been booked.',
     confirmed: 'Booking confirmed', sent: 'We sent your confirmation by email.',
@@ -64,12 +66,12 @@ export function bookingPage(language, { sessions = [], values = {}, request, out
       <form method="post" action="${escape(action)}">${hidden('lang', language)}${hidden('request', request)}
         <label>${words.session}<select name="session" required>${sessions.map(session =>
           `<option value="${session.id}"${session.id === values.session ? ' selected' : ''}>${escape(sessionLabel(session, language))}</option>`).join('')}</select></label>
-        ${previous ? `<p><strong>${escape(previous.name)}</strong></p>` : `
-        <label>${words.participant}<select name="participantType">
+        ${previous ? `<p><strong>${escape(previous.name)}</strong></p>` : ''}
+        ${previous?.participant_type ? '' : `<label>${words.participant}<select name="participantType">
           <option value="adult">${words.adult}</option>
           <option value="minor"${values.participant_type === 'minor' ? ' selected' : ''}>${words.minor}</option>
-        </select></label>
-        <label>${words.name}<input name="name" required maxlength="100" value="${escape(values.name ?? '')}"></label>
+        </select></label>`}
+        ${previous ? '' : `<label>${words.name}<input name="name" required maxlength="100" value="${escape(values.name ?? '')}"></label>
         <label>${words.email}<input name="email" type="email" autocomplete="email" required maxlength="254" value="${escape(values.email ?? '')}"></label>`}
         <button>${words.submit}</button>
       </form>` : `<p>${words.empty}</p>`;

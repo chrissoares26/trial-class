@@ -76,9 +76,12 @@ export function checkInRoutes({ db, waivers, now, gymKey, secureCookies }) {
     FROM bookings LEFT JOIN signed_waivers ON signed_waivers.booking = bookings.request
     WHERE check_in_code = ?
   `);
+  const cancelled = db.prepare('SELECT session FROM cancelled_sessions');
   const register = db.prepare(`
     INSERT INTO bookings (request, session, name, email, lang, label, participant_type, class_type, check_in_code, entry_source)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'gym_qr') ON CONFLICT(request) DO NOTHING
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'gym_qr'
+    WHERE NOT EXISTS (SELECT 1 FROM cancelled_sessions WHERE session = ?)
+    ON CONFLICT(request) DO NOTHING
   `);
   const registered = db.prepare("SELECT * FROM bookings WHERE request = ? AND entry_source = 'gym_qr'");
   const markCheckIn = db.prepare('UPDATE bookings SET checked_in_at = ? WHERE request = ? AND checked_in_at IS NULL AND cancelled_at IS NULL');
@@ -109,7 +112,8 @@ export function checkInRoutes({ db, waivers, now, gymKey, secureCookies }) {
       const copy = words[lang];
       const instant = now();
       const today = oberurselDate(instant);
-      const sessions = upcomingSessions(instant).filter(session => session.id.startsWith(today));
+      const closed = new Set(cancelled.all().map(row => row.session));
+      const sessions = upcomingSessions(instant).filter(session => session.id.startsWith(today) && !closed.has(session.id));
       const formPage = (status, values = {}) => {
         const request = randomUUID();
         const { session: selected, name = '', email = '', participantType } = values;
@@ -147,7 +151,7 @@ export function checkInRoutes({ db, waivers, now, gymKey, secureCookies }) {
           (session.children && participantType !== 'minor') || !name || name.length > 100 ||
           email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return formPage(400, values);
       register.run(request, session.id, name, email, lang, sessionLabel(session, lang), participantType,
-        `${session.style} ${session.children ? 'children' : 'adults'}`, randomBytes(24).toString('hex'));
+        `${session.style} ${session.children ? 'children' : 'adults'}`, randomBytes(24).toString('hex'), session.id);
       const booking = registered.get(request);
       if (!booking || booking.session !== session.id || booking.name !== name || booking.email !== email ||
           booking.participant_type !== participantType || booking.lang !== lang) return formPage(400, values);

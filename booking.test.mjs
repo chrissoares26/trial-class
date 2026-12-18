@@ -375,3 +375,88 @@ test('the original rebooking link recovers a failed replacement email', async t 
   assert.equal((await fetch(rebook, { method: 'POST', body })).status, 201);
   assert.equal(deliveries[1].key, deliveries[2].key);
 });
+
+test('owners close a session, notify affected bookings in their language, and retry only failed deliveries', async t => {
+  const deliveries = [];
+  const { url } = await start(t, {
+    capacity: 4, publicOrigin: 'https://trials.example.com', gymKey,
+    owners: { alex: 'test-secret-for-alex' },
+    sendConfirmation: async (email, key) => {
+      deliveries.push({ ...email, key });
+      if (email.to === 'b@example.com' && /Session cancelled/.test(email.subject) &&
+          deliveries.filter(entry => entry.key === key).length === 1) throw new Error('Temporary failure');
+    },
+  });
+  const session = '2026-12-21-1800';
+  const gymRegistration = `${url}/check-in/walk-in?lang=en&venue=${gymKey}`;
+  assert.match(await (await fetch(gymRegistration)).text(), new RegExp(session));
+  for (const [language, email] of [['de', 'a@example.com'], ['en', 'b@example.com'], ['en', 'c@example.com']]) {
+    const body = await form(url, language);
+    body.set('email', email);
+    assert.equal((await book(url, body)).status, 201);
+  }
+  const cancelledIndividually = deliveries.at(-1).text.match(/\/cancel\/[a-f0-9]{48}/)[0];
+  await fetch(url + cancelledIndividually, { method: 'POST' });
+  const stale = await form(url, 'en');
+  const cookie = await signIn(url, 'alex');
+  const dashboard = async () => (await fetch(`${url}/owner?session=${session}`, { headers: { cookie } })).text();
+  const csrf = (await dashboard()).match(/name="csrf" value="([^"]+)"/)[1];
+  const cancel = (ownerCookie = cookie, action = 'cancel-session') => fetch(`${url}/owner/${action}`, {
+    method: 'POST', redirect: 'manual', headers: { cookie: ownerCookie },
+    body: new URLSearchParams({ session, csrf }),
+  });
+  assert.equal((await cancel('')).status, 403);
+  assert.equal((await cancel()).status, 303);
+  assert.equal((await book(url, stale)).status, 409);
+  assert.doesNotMatch(await (await fetch(url)).text(), new RegExp(session));
+  assert.doesNotMatch(await (await fetch(gymRegistration)).text(), new RegExp(session));
+  assert.match(await dashboard(), /Session cancelled/);
+  assert.match(await dashboard(), /1 pending/);
+  assert.equal((await cancel(cookie, 'retry-session-notices')).status, 303);
+  assert.equal((await cancel()).status, 303);
+  const notices = deliveries.slice(3);
+  assert.equal(notices.length, 3);
+  assert.equal(notices.filter(email => email.to === 'a@example.com').length, 1);
+  assert.ok(notices.every(email => email.to !== 'c@example.com'));
+  assert.match(notices[0].subject, /Termin abgesagt/);
+  assert.match(notices[1].subject, /Session cancelled/);
+  assert.equal(notices[1].key, notices[2].key);
+  assert.match(await dashboard(), /0 pending/);
+  const rebook = url + notices[0].text.match(/\/cancel\/[a-f0-9]{48}\/rebook/)[0];
+  const page = await (await fetch(rebook)).text();
+  assert.match(page, /lang="de"/);
+  const request = page.match(/name="request" value="([^"]+)"/)[1];
+  assert.equal((await fetch(rebook, {
+    method: 'POST', body: new URLSearchParams({ request, session: '2026-12-21-1930' }),
+  })).status, 201);
+  assert.equal(deliveries.at(-1).to, 'a@example.com');
+});
+
+test('owners see unconfirmed session notices after the provider retry window closes', async t => {
+  let instant = new Date('2026-12-21T14:59:59Z');
+  let attempts = 0;
+  const { url } = await start(t, {
+    now: () => instant, publicOrigin: 'https://trials.example.com',
+    owners: { alex: 'test-secret-for-alex' },
+    sendConfirmation: async (_message, key) => {
+      if (key.startsWith('session-cancelled/')) {
+        attempts++;
+        throw new Error('Unconfirmed delivery');
+      }
+    },
+  });
+  const session = '2026-12-21-1800';
+  assert.equal((await book(url, await form(url, 'en'))).status, 201);
+  let cookie = await signIn(url, 'alex');
+  const dashboard = async () => (await fetch(`${url}/owner?session=${session}`, { headers: { cookie } })).text();
+  const post = async action => fetch(`${url}/owner/${action}`, {
+    method: 'POST', redirect: 'manual', headers: { cookie },
+    body: new URLSearchParams({ session, csrf: (await dashboard()).match(/name="csrf" value="([^"]+)"/)[1] }),
+  });
+  assert.equal((await post('cancel-session')).status, 303);
+  instant = new Date('2026-12-22T14:59:59Z');
+  cookie = await signIn(url, 'alex');
+  assert.match(await dashboard(), /1 unconfirmed after the retry window/);
+  assert.equal((await post('retry-session-notices')).status, 303);
+  assert.equal(attempts, 1);
+});

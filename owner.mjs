@@ -55,7 +55,7 @@ function loginPage(res, status = 200) {
     <button>Sign in</button></form>`);
 }
 
-export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
+export function ownerRoutes({ db, owners, now, capacity, secureCookies, cancellations, publicOrigin }) {
   // Production owner passwords are randomly generated secrets, not human-chosen passwords.
   const credentials = new Map(Object.entries(owners).map(([name, password]) => [name, digest(password)]));
   const unknownOwner = randomBytes(32);
@@ -66,6 +66,8 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
   const rules = db.prepare('SELECT * FROM trial_session_rules');
   const blocks = db.prepare('SELECT date FROM blocked_trial_dates ORDER BY date');
   const savedSessions = db.prepare('SELECT session, min(label) AS label FROM bookings GROUP BY session ORDER BY session DESC');
+  const closedSessions = db.prepare('SELECT session, label FROM cancelled_sessions ORDER BY session DESC');
+  const closedSession = db.prepare('SELECT session FROM cancelled_sessions WHERE session = ?');
   const roster = db.prepare(`
     SELECT bookings.request, bookings.name, bookings.email, bookings.class_type, bookings.checked_in_at,
       bookings.entry_source, bookings.admitted_at, bookings.cancelled_at, previous.label AS previous_label,
@@ -76,7 +78,7 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
   `);
   const admitWalkIn = db.prepare(`
     UPDATE bookings SET admitted_at = coalesce(admitted_at, ?)
-    WHERE request = ? AND session = ? AND entry_source = 'gym_qr'
+    WHERE request = ? AND session = ? AND entry_source = 'gym_qr' AND cancelled_at IS NULL
       AND substr(session, 1, 10) = ?
       AND EXISTS (SELECT 1 FROM signed_waivers WHERE booking = bookings.request)
   `);
@@ -120,12 +122,16 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
       const bySession = new Map(rules.all().map(row => [row.session, row]));
       const availableOptions = new Map(upcoming.map(session => [session.id, sessionLabel(session, 'en')]));
       const rosterOptions = new Map(availableOptions);
-      for (const row of savedSessions.all()) {
+      for (const row of [...savedSessions.all(), ...closedSessions.all()]) {
         if (!rosterOptions.has(row.session)) rosterOptions.set(row.session, row.label);
       }
       const requested = url.searchParams.get('session');
       const selected = rosterOptions.has(requested) ? requested : rosterOptions.keys().next().value;
-      const editable = availableOptions.has(selected);
+      const cancelled = selected && closedSession.get(selected);
+      const editable = availableOptions.has(selected) && !cancelled;
+      const canCancel = editable && publicOrigin && upcoming.some(session => session.id === selected && session.start > instant.getTime());
+      const confirmCancellation = url.searchParams.get('cancel') === '1';
+      const notices = cancelled && cancellations.status(selected);
       const rule = bySession.get(selected);
       const date = selected?.slice(0, 10) ?? '';
       const blocked = blocks.all().map(row => row.date);
@@ -141,6 +147,14 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
         </form>
         <div class="grid">
           <section><h2>Session roster</h2>
+            ${cancelled ? `<p><strong>Session cancelled</strong></p>
+              <p>Cancellation emails: ${notices.sent} sent, ${notices.pending} pending.</p>
+              ${notices.expired ? `<p>${notices.expired} unconfirmed after the retry window. Check Resend before contacting those visitors.</p>` : ''}
+              ${notices.pending ? `<form method="post" action="/owner/retry-session-notices">${csrf}${sessionField}
+                <button>Retry pending emails</button></form>` : ''}` : ''}
+            ${canCancel && confirmCancellation ? `<form method="post" action="/owner/cancel-session">${csrf}${sessionField}
+              <p>Cancel this session and email booked visitors a rebooking link?</p><button>Confirm session cancellation</button></form>`
+              : canCancel ? `<p><a href="/owner?session=${encodeURIComponent(selected)}&amp;cancel=1">Cancel session</a></p>` : ''}
             ${entries.length ? `<ul>${entries.map(entry =>
               `<li><strong>${escape(entry.name)}</strong> · ${escape(entry.email)}${entry.class_type ? ` · ${escape(entry.class_type)}` : ''}
               ${entry.previous_label ? ` · Rebooked from ${escape(entry.previous_label)} · Website` : ''}
@@ -148,7 +162,7 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
                 ? ` · Gym QR · ${entry.admitted_at ? 'Admitted' : 'Awaiting admission'}`
                 : entry.checked_in_at ? ' · Checked in' : ''} · ${entry.cancelled_at ? 'Cancelled' : 'Unresolved'}
               ${entry.version ? `<br>Waiver ${escape(entry.version)} · ${escape(entry.signer)} (${escape(entry.signer_role)}) · ${escape(entry.signed_at)}` : ''}
-              ${entry.entry_source === 'gym_qr' && entry.version && !entry.admitted_at && date === oberurselDate(instant)
+              ${entry.entry_source === 'gym_qr' && entry.version && !entry.cancelled_at && !entry.admitted_at && date === oberurselDate(instant)
                 ? `<form method="post" action="/owner/admit-walk-in">${csrf}${sessionField}
                     <button name="booking" value="${escape(entry.request)}">Admit walk-in</button><p>Give first-visit instructions in person.</p></form>` : ''}</li>`).join('')}</ul>` : '<p>No reservations for this session.</p>'}
           </section>
@@ -170,7 +184,7 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
       return;
     }
 
-    if (!['/owner/availability', '/owner/dates', '/owner/logout', '/owner/admit-walk-in'].includes(path)) return res.writeHead(404).end();
+    if (!['/owner/availability', '/owner/dates', '/owner/logout', '/owner/admit-walk-in', '/owner/cancel-session', '/owner/retry-session-notices'].includes(path)) return res.writeHead(404).end();
     if (req.method !== 'POST') return res.writeHead(405, { Allow: 'POST' }).end();
     const form = await readForm(req, res);
     if (!form) return;
@@ -195,6 +209,15 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
       if (!admitWalkIn.run(instant.toISOString(), form.get('booking') ?? '', selected, oberurselDate(instant)).changes) {
         return html(res, 409, 'Walk-in cannot be admitted', '<p>Choose a walk-in for today with a signed waiver.</p><a href="/owner">Back to trial sessions</a>');
       }
+    } else if (path === '/owner/cancel-session' || path === '/owner/retry-session-notices') {
+      if (!closedSession.get(selected)) {
+        const session = upcoming.find(candidate => candidate.id === selected && candidate.start > instant.getTime());
+        if (!session || path !== '/owner/cancel-session' || !publicOrigin) {
+          return html(res, 409, 'Session cancellation unavailable', '<a href="/owner">Back to trial sessions</a>');
+        }
+        cancellations.cancel(selected, sessionLabel(session, 'en'), instant);
+      }
+      await cancellations.notify(selected);
     } else {
       sessions.delete(auth.username);
       return redirect(res, '/owner/login', cookie('', 0));
