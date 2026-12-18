@@ -78,12 +78,12 @@ export function checkInRoutes({ db, waivers, now, gymKey, secureCookies }) {
   `);
   const cancelled = db.prepare('SELECT session FROM cancelled_sessions');
   const register = db.prepare(`
-    INSERT INTO bookings (request, session, name, email, lang, label, participant_type, class_type, check_in_code, entry_source)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'gym_qr'
+    INSERT INTO bookings (request, session, name, email, lang, label, participant_type, class_type, check_in_code, entry_source, booking_channel)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'gym_qr', 'gym_qr'
     WHERE NOT EXISTS (SELECT 1 FROM cancelled_sessions WHERE session = ?)
     ON CONFLICT(request) DO NOTHING
   `);
-  const registered = db.prepare("SELECT * FROM bookings WHERE request = ? AND entry_source = 'gym_qr'");
+  const registered = db.prepare("SELECT * FROM bookings WHERE request = ? AND booking_channel = 'gym_qr'");
   const markCheckIn = db.prepare('UPDATE bookings SET checked_in_at = ? WHERE request = ? AND checked_in_at IS NULL AND cancelled_at IS NULL');
   const sign = db.prepare(`
     INSERT INTO signed_waivers (booking, signer, signer_role, version, lang, wording, signed_at)
@@ -199,7 +199,7 @@ export function checkInRoutes({ db, waivers, now, gymKey, secureCookies }) {
     const gymAccess = gym && gymKey && /^\d{10}$/.test(expiry ?? '') && /^[a-f0-9]{64}$/.test(signature ?? '') &&
       Number(expiry) > now().getTime() / 1000 &&
       timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(gymSignature(code, expiry), 'hex'));
-    const walkIn = booking.entry_source === 'gym_qr';
+    const walkIn = booking.booking_channel === 'gym_qr';
     const canSign = gymAccess || (!walkIn && role === 'adult');
     const details = `<p><strong>${escape(booking.name)}</strong><br>${escape(booking.label)}</p>`;
     if (req.method === 'POST') {

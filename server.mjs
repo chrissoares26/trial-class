@@ -61,5 +61,6 @@ const server = createBookingServer({
   publicOrigin: publicUrl.origin,
   waivers,
   gymKey,
+  followUpIntervalMs: 60_000,
 });
 server.listen(Number(PORT), localHttp ? '127.0.0.1' : undefined);

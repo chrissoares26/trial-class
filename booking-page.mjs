@@ -7,6 +7,8 @@ export const copy = {
     submit: 'Probetraining buchen', empty: 'Aktuell sind keine Termine verfügbar.',
     participant: 'Teilnehmende Person', adult: 'Volljährig', minor: 'Unter 18 Jahre',
     checkIn: 'Persönlicher Check-in', code: 'Buchungscode für den Check-in vor Ort',
+    optOut: 'Optionale E-Mails abbestellen', optedOut: 'Optionale E-Mails abbestellt',
+    optOutDetail: 'E-Mails zu Buchungen und Absagen werden weiterhin verschickt.',
     sessionCancelled: 'Termin abgesagt',
     cancel: 'Buchung stornieren', cancelled: 'Buchung storniert', rebook: 'Anderen Termin wählen',
     alreadyRebooked: 'Für diese Buchung wurde bereits ein Ersatztermin gewählt.',
@@ -24,6 +26,8 @@ export const copy = {
     submit: 'Book my trial', empty: 'There are no sessions available right now.',
     participant: 'Participant', adult: 'Adult', minor: 'Under 18',
     checkIn: 'Personal check-in', code: 'Booking code for check-in at the gym',
+    optOut: 'Unsubscribe from optional trial emails', optedOut: 'Optional emails unsubscribed',
+    optOutDetail: 'Booking and cancellation emails will still be sent.',
     sessionCancelled: 'Session cancelled',
     cancel: 'Cancel booking', cancelled: 'Booking cancelled', rebook: 'Choose another session',
     alreadyRebooked: 'A replacement session has already been booked.',
@@ -44,10 +48,13 @@ const hidden = (name, value) => `<input type="hidden" name="${name}" value="${es
 
 export function bookingPage(language, { sessions = [], values = {}, request, outcome, action = "/", previous } = {}) {
   const words = copy[language];
-  const title = ['confirmed', 'cancel', 'cancelled'].includes(outcome) ? words[outcome] : words.title;
+  const title = ['confirmed', 'cancel', 'cancelled', 'optOut', 'optedOut'].includes(outcome) ? words[outcome] : words.title;
   const sessionDetails = values.label ? `<p><strong>${escape(values.label)}</strong></p>` : '';
   let content = `<p>${words.intro}</p>`;
-  if (outcome === 'cancel') {
+  if (outcome === 'optOut' || outcome === 'optedOut') {
+    content = `<p>${words.optOutDetail}</p>${outcome === 'optOut'
+      ? `<form method="post" action="${escape(action)}"><button>${words.optOut}</button></form>` : ''}`;
+  } else if (outcome === 'cancel') {
     content = `${sessionDetails}<form method="post" action="${escape(action)}"><button>${words.cancel}</button></form>`;
   } else if (outcome === 'cancelled') {
     content = `${sessionDetails}<a href="${escape(action)}/rebook">${words.rebook}</a>`;

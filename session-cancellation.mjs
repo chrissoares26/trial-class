@@ -7,12 +7,12 @@ export function sessionCancellations({ db, now, publicOrigin, sendConfirmation }
   const closeSession = db.prepare('INSERT INTO cancelled_sessions (session, label, cancelled_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING');
   const giveRebookingCode = db.prepare(`
     UPDATE bookings SET cancel_code = lower(hex(randomblob(24)))
-    WHERE session = ? AND entry_source = 'website' AND cancelled_at IS NULL AND cancel_code IS NULL
+    WHERE session = ? AND booking_channel = 'website' AND cancelled_at IS NULL AND cancel_code IS NULL
   `);
   const queue = db.prepare(`
     INSERT INTO session_cancellation_notices (booking, origin)
     SELECT request, ? FROM bookings
-    WHERE session = ? AND entry_source = 'website' AND cancelled_at IS NULL
+    WHERE session = ? AND booking_channel = 'website' AND cancelled_at IS NULL
   `);
   const cancelBookings = db.prepare('UPDATE bookings SET cancelled_at = ? WHERE session = ? AND cancelled_at IS NULL');
   const pending = db.prepare(`

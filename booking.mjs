@@ -10,12 +10,13 @@ import { ownerRoutes } from './owner.mjs';
 import { checkInRoutes } from './check-in.mjs';
 import { sessionCancellations } from './session-cancellation.mjs';
 import { migrateTrialIdentity } from './trial-identity.mjs';
+import { migrateFollowUps, trialFollowUps } from './trial-follow-ups.mjs';
 
 const cutoff = 2 * 60 * 60 * 1000;
 const languageFor = value => value === 'en' ? 'en' : 'de';
 const requestIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
-export function createBookingServer({ databasePath, now = () => new Date(), capacity, sendConfirmation, owners = {}, secureCookies = false, waivers, publicOrigin, gymKey }) {
+export function createBookingServer({ databasePath, now = () => new Date(), capacity, sendConfirmation, owners = {}, secureCookies = false, waivers, publicOrigin, gymKey, followUpIntervalMs = 0 }) {
   if (!Number.isSafeInteger(capacity) || capacity < 1) throw new Error('Capacity must be a positive integer');
   const db = new DatabaseSync(databasePath, { timeout: 5000 });
   db.exec(`
@@ -43,6 +44,10 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
   }
   if (!columns.has('entry_source')) db.exec("ALTER TABLE bookings ADD COLUMN entry_source TEXT NOT NULL DEFAULT 'website'");
   if (!columns.has('attendance_status')) db.exec("ALTER TABLE bookings ADD COLUMN attendance_status TEXT NOT NULL DEFAULT 'pending'");
+  if (!columns.has('booking_channel')) {
+    db.exec("ALTER TABLE bookings ADD COLUMN booking_channel TEXT NOT NULL DEFAULT 'website'");
+    db.exec("UPDATE bookings SET booking_channel = 'gym_qr' WHERE entry_source = 'gym_qr'");
+  }
   if (!columns.has('admitted_at')) db.exec('ALTER TABLE bookings ADD COLUMN admitted_at TEXT');
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS bookings_check_in_code ON bookings(check_in_code);
@@ -80,11 +85,13 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
     );
   `);
   migrateTrialIdentity(db);
+  migrateFollowUps(db);
   db.exec('COMMIT');
+  const followUps = trialFollowUps({ db, now, publicOrigin, sendConfirmation });
   const handleCheckIn = checkInRoutes({ db, waivers, now, gymKey, secureCookies });
   const counts = db.prepare(`
     SELECT session, count(*) AS total FROM bookings
-    WHERE cancelled_at IS NULL AND (entry_source = 'website' OR admitted_at IS NOT NULL) GROUP BY session
+    WHERE cancelled_at IS NULL AND (booking_channel = 'website' OR admitted_at IS NOT NULL) GROUP BY session
   `);
   const rules = db.prepare('SELECT * FROM trial_session_rules');
   const blockedDates = db.prepare('SELECT date FROM blocked_trial_dates');
@@ -96,15 +103,19 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
       cancel_code, entry_source, replaces_booking)
     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     WHERE ? < ? - ?
+      AND (? IS NULL OR EXISTS (
+        SELECT 1 FROM bookings AS previous WHERE previous.request = ?
+          AND (previous.cancelled_at IS NOT NULL OR previous.attendance_status = 'no_show')
+      ))
       AND NOT EXISTS (SELECT 1 FROM blocked_trial_dates WHERE date = ?)
       AND NOT EXISTS (SELECT 1 FROM cancelled_sessions WHERE session = ?)
       AND coalesce((SELECT eligible FROM trial_session_rules WHERE session = ?), 1) = 1
-      AND (SELECT count(*) FROM bookings WHERE session = ? AND cancelled_at IS NULL AND (entry_source = 'website' OR admitted_at IS NOT NULL)) <
+      AND (SELECT count(*) FROM bookings WHERE session = ? AND cancelled_at IS NULL AND (booking_channel = 'website' OR admitted_at IS NOT NULL)) <
         coalesce((SELECT capacity FROM trial_session_rules WHERE session = ?), ?)
     ON CONFLICT DO NOTHING
   `);
   const find = db.prepare('SELECT * FROM bookings WHERE request = ?');
-  const findByCancelCode = db.prepare("SELECT * FROM bookings WHERE cancel_code = ? AND entry_source = 'website'");
+  const findByCancelCode = db.prepare("SELECT * FROM bookings WHERE cancel_code = ?");
   const findReplacement = db.prepare('SELECT * FROM bookings WHERE replaces_booking = ?');
   const cancel = db.prepare('UPDATE bookings SET cancelled_at = ? WHERE request = ? AND cancelled_at IS NULL');
   const emailed = db.prepare('UPDATE bookings SET emailed = 1 WHERE request = ?');
@@ -158,6 +169,8 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
         await handleCheckIn(req, res, url);
         return;
       }
+      const preferences = /^\/email-preferences\/([a-f0-9]{48})$/.exec(url.pathname);
+      if (preferences) return followUps.preferences(req, res, preferences[1], url.searchParams.get('lang'));
       const cancelPath = /^\/cancel\/([a-f0-9]{48})(\/rebook)?$/.exec(url.pathname);
       const previous = cancelPath ? findByCancelCode.get(cancelPath[1]) : undefined;
       if (url.pathname !== '/' && !previous) {
@@ -166,6 +179,7 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
       }
 
       if (previous && !cancelPath[2]) {
+        if (previous.booking_channel !== 'website') return res.writeHead(404).end();
         if (req.method === 'POST') {
           if (req.headers['sec-fetch-site'] === 'cross-site') return res.writeHead(403).end();
           cancel.run(now().toISOString(), previous.request);
@@ -182,13 +196,16 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
         return;
       }
 
-      if (previous && !previous.cancelled_at) return res.writeHead(409).end();
+      const replacementOnLink = previous && findReplacement.get(previous.request);
+      if (previous && !previous.cancelled_at && previous.attendance_status !== 'no_show' && !replacementOnLink) {
+        return res.writeHead(409).end();
+      }
       const action = url.pathname;
       const pageLanguage = previous?.lang ?? languageFor(url.searchParams.get('lang'));
       const sessionOptions = () => availableSessions(now()).filter(session =>
         previous?.participant_type !== 'adult' || !session.children);
       if (req.method === 'GET') {
-        const replacement = previous && findReplacement.get(previous.request);
+        const replacement = replacementOnLink;
         if (replacement && !replacement.cancelled_at && !replacement.emailed) {
           page(200, pageLanguage, {
             outcome: 'pending', request: replacement.request, values: replacement, action, previous,
@@ -243,11 +260,11 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
           session.children ? `${session.style} children` : `${session.style} adults`,
           randomBytes(24).toString('hex'), randomBytes(24).toString('hex'),
           previous?.entry_source ?? 'website', previous?.request ?? null,
-          instant.getTime(), session.start, cutoff,
+          instant.getTime(), session.start, cutoff, previous?.request ?? null, previous?.request ?? null,
           session.id.slice(0, 10), session.id, session.id, session.id, session.id, capacity);
       }
       const booking = find.get(id);
-      if (!booking || booking.cancelled_at || booking.entry_source !== 'website' ||
+      if (!booking || booking.cancelled_at || booking.booking_channel !== 'website' ||
           booking.replaces_booking !== (previous?.request ?? null) || Object.entries(values).some(([field, value]) => (booking[field] ?? (field === 'participant_type' ? 'adult' : null)) !== value)) {
         retryForm(409, 'unavailable');
         return;
@@ -266,6 +283,19 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
       res.writeHead(500).end();
     }
   });
-  server.once('close', () => db.close());
+  let followUpTimer;
+  server.runTrialFollowUps = followUps.run;
+  if (followUpIntervalMs > 0) {
+    server.once('listening', () => {
+      const run = () => followUps.run().catch(error => console.error('Trial email dispatch failed:', error.message));
+      followUpTimer = setInterval(run, followUpIntervalMs);
+      followUpTimer.unref();
+      void run();
+    });
+  }
+  server.once('close', () => {
+    clearInterval(followUpTimer);
+    void followUps.stop().finally(() => db.close());
+  });
   return server;
 }

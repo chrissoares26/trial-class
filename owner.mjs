@@ -74,7 +74,7 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies, cancella
   const closedSession = db.prepare('SELECT session FROM cancelled_sessions WHERE session = ?');
   const roster = db.prepare(`
     SELECT bookings.request, bookings.name, bookings.email, bookings.class_type, bookings.checked_in_at,
-      bookings.entry_source, bookings.admitted_at, bookings.cancelled_at, bookings.attendance_status, previous.label AS previous_label,
+      bookings.entry_source, bookings.booking_channel, bookings.admitted_at, bookings.cancelled_at, bookings.attendance_status, previous.label AS previous_label,
       signer, signer_role, version, signed_at
     FROM bookings LEFT JOIN signed_waivers ON signed_waivers.booking = bookings.request
     LEFT JOIN bookings AS previous ON previous.request = bookings.replaces_booking
@@ -82,7 +82,7 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies, cancella
   `);
   const admitWalkIn = db.prepare(`
     UPDATE bookings SET admitted_at = coalesce(admitted_at, ?)
-    WHERE request = ? AND session = ? AND entry_source = 'gym_qr' AND cancelled_at IS NULL
+    WHERE request = ? AND session = ? AND booking_channel = 'gym_qr' AND cancelled_at IS NULL
       AND substr(session, 1, 10) = ?
       AND EXISTS (SELECT 1 FROM signed_waivers WHERE booking = bookings.request)
   `);
@@ -165,12 +165,12 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies, cancella
               : canCancel ? `<p><a href="/owner?session=${encodeURIComponent(selected)}&amp;cancel=1">Cancel session</a></p>` : ''}
             ${entries.length ? `<ul>${entries.map(entry =>
               `<li><strong>${escape(entry.name)}</strong> · ${escape(entry.email)}${entry.class_type ? ` · ${escape(entry.class_type)}` : ''}
-              ${entry.previous_label ? ` · Rebooked from ${escape(entry.previous_label)} · Website` : ''}
-              ${entry.entry_source === 'gym_qr'
+              ${entry.previous_label ? ` · Rebooked from ${escape(entry.previous_label)} · ${entry.entry_source === 'gym_qr' ? 'Gym QR' : 'Website'}` : ''}
+              ${entry.booking_channel === 'gym_qr'
                 ? ` · Gym QR · ${entry.admitted_at ? 'Admitted' : 'Awaiting admission'}`
                 : entry.checked_in_at ? ' · Checked in' : ''} · ${attendanceLabel(entry)} <a href="/owner/outcomes/${escape(entry.request)}">Manage outcomes</a>
               ${entry.version ? `<br>Waiver ${escape(entry.version)} · ${escape(entry.signer)} (${escape(entry.signer_role)}) · ${escape(entry.signed_at)}` : ''}
-              ${entry.entry_source === 'gym_qr' && entry.version && !entry.cancelled_at && !entry.admitted_at && date === oberurselDate(instant)
+              ${entry.booking_channel === 'gym_qr' && entry.version && !entry.cancelled_at && !entry.admitted_at && date === oberurselDate(instant)
                 ? `<form method="post" action="/owner/admit-walk-in">${csrf}${sessionField}
                     <button name="booking" value="${escape(entry.request)}">Admit walk-in</button><p>Give first-visit instructions in person.</p></form>` : ''}</li>`).join('')}</ul>` : '<p>No reservations for this session.</p>'}
           </section>

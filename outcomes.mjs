@@ -41,7 +41,7 @@ export function outcomeRoutes({ db, capacity, html, redirect }) {
     SELECT count(*) AS booked,
       coalesce((SELECT capacity FROM trial_session_rules WHERE session = ?), ?) AS capacity
     FROM bookings WHERE session = ? AND cancelled_at IS NULL
-      AND (entry_source = 'website' OR admitted_at IS NOT NULL)
+      AND (booking_channel = 'website' OR admitted_at IS NOT NULL)
   `);
   const updateAttendance = db.prepare('UPDATE bookings SET attendance_status = ?, cancelled_at = ? WHERE request = ?');
   const visits = db.prepare('SELECT id, visit_at FROM return_visits WHERE trial = ? ORDER BY visit_at');
@@ -74,7 +74,7 @@ export function outcomeRoutes({ db, capacity, html, redirect }) {
         .map(booking => sessionMinute(booking.session));
       const { first } = firstAttendance.get(root);
       const cancelledSession = Boolean(closed.get(entry.session));
-      const superseded = bookings.some(booking => booking.replaces_booking === id);
+      const superseded = Boolean(entry.cancelled_at) && bookings.some(booking => booking.replaces_booking === id);
       return { entry, root, recorded, first, attended, cancelledSession, superseded, originalSource, bookings };
     };
 
@@ -154,14 +154,14 @@ export function outcomeRoutes({ db, capacity, html, redirect }) {
         if ((status === 'attended' || status === 'no_show') && sessionMinute(entry.session) > localNow) {
           return invalid(409, 'This session has not started');
         }
-        if (status === 'attended' && entry.entry_source === 'gym_qr' && !entry.admitted_at) {
+        if (status === 'attended' && entry.booking_channel === 'gym_qr' && !entry.admitted_at) {
           return invalid(409, 'Admit the walk-in before confirming attendance');
         }
         if (status === 'attended' && recorded.some(row => row.visit_at === sessionMinute(entry.session))) {
           return invalid(409, 'This class is already recorded as a visit. Correct or remove that visit first.');
         }
         if (entry.cancelled_at && status !== 'cancelled' && sessionMinute(entry.session) > localNow &&
-            (entry.entry_source === 'website' || entry.admitted_at)) {
+            (entry.booking_channel === 'website' || entry.admitted_at)) {
           const availability = currentCapacity.get(entry.session, capacity, entry.session);
           if (availability.booked >= availability.capacity) return invalid(409, 'The released slot has been filled');
         }

@@ -43,3 +43,40 @@ export function migrateTrialIdentity(db) {
 }
 
 export const entrySourceLabel = source => source === 'gym_qr' ? 'Gym QR' : 'Website';
+
+const normalizedName = name => name.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+const matchKey = trial => JSON.stringify([normalizedName(trial.name), trial.email.trim().toLowerCase()]);
+export const pairKey = (first, second) => JSON.stringify([first, second].sort());
+
+export function repeatTrialCandidates(db) {
+  const active = db.prepare(`
+    SELECT root, registration_order, name, email, entry_source, label
+    FROM trial_groups JOIN bookings ON bookings.request = root
+    WHERE merged_into IS NULL ORDER BY registration_order
+  `);
+  const separate = db.prepare(`
+    SELECT coalesce(a.merged_into, a.root) AS first, coalesce(b.merged_into, b.root) AS second
+    FROM separate_trials
+    JOIN trial_groups AS a ON a.root = separate_trials.first
+    JOIN trial_groups AS b ON b.root = separate_trials.second
+  `);
+  const ignoredPairs = () => new Set(separate.all().map(row => pairKey(row.first, row.second)));
+
+  function candidates() {
+    const groups = new Map();
+    const ignored = ignoredPairs();
+    const pairs = [];
+    for (const trial of active.all()) {
+      const key = matchKey(trial);
+      const earlier = groups.get(key) ?? [];
+      for (const other of earlier) {
+        if (!ignored.has(pairKey(other.root, trial.root))) pairs.push([other, trial]);
+      }
+      earlier.push(trial);
+      groups.set(key, earlier);
+    }
+    return pairs;
+  }
+
+  return { candidates, ignoredPairs };
+}

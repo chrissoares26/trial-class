@@ -50,3 +50,11 @@ The earliest confirmed visit is day one of the ten-day trial in Oberursel. If an
 Open **Possible repeat trials** in the owner dashboard to compare registrations with the same participant name and contact email, ignoring case and extra spaces in names. A shared email alone does not group siblings. Confirm the match to merge the trial histories or choose **Keep separate** if they are different participants.
 
 A merge keeps the original registration's entry source and combines recorded visits. If both histories have paid membership dates, the earlier date is kept and can be corrected from **Manage outcomes**. Bookings and signed waivers remain on their respective sessions, and a merge does not release reserved places. Resolve any excess reservation separately from the roster.
+
+## Trial follow-ups
+
+The hosted server checks once a minute for optional trial email. The first-visit follow-up becomes due at 09:00 Oberursel time on the next calendar day. New follow-ups are sent only on that day. A no-show can receive one rebooking invitation before their first attendance. Both messages use the triggering booking's language.
+
+Possible repeat trials wait for owner review before new optional emails go out. Attendance corrections and paid membership are checked before each attempt. The unsubscribe link opts the contact email address out of optional trial email, including when siblings share that address. Booking and cancellation emails still go out.
+
+Failed optional sends can retry once a minute for up to 23 hours from the first attempt with the same Resend idempotency key and payload. The worker does not resend a confirmed delivery or retry an ambiguous attempt whose triggering booking is no longer applicable.

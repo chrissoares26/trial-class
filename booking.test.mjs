@@ -16,7 +16,7 @@ async function start(t, options = {}) {
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const url = `http://127.0.0.1:${server.address().port}`;
-  return { url, emails };
+  return { url, emails, runFollowUps: server.runTrialFollowUps };
 }
 
 async function form(url, language) {
@@ -231,10 +231,11 @@ test('an adult signs the German waiver online without checking in', async t => {
 
 test('gym QR walk-ins sign waivers and only staff can admit them after online booking closes', async t => {
   let instant = new Date('2026-12-21T14:59:59Z');
-  const { url, emails } = await start(t, {
+  const { url, emails, runFollowUps } = await start(t, {
     now: () => instant,
     owners: { alex: 'test-secret-for-alex' },
     gymKey,
+    publicOrigin: 'https://trials.example.com',
     waivers,
   });
   const session = '2026-12-21-1800';
@@ -251,6 +252,7 @@ test('gym QR walk-ins sign waivers and only staff can admit them after online bo
     body: new URLSearchParams({ session, booking: id, csrf }),
   });
   assert.doesNotMatch(await (await fetch(url)).text(), new RegExp(session));
+  const outcomes = [];
   for (const [participantType, name, version, wording] of [
     ['adult', 'Adult Walk-in', 'test-adult-1', 'Adult test wording'],
     ['minor', 'Teen Walk-in', 'test-guardian-1', 'Guardian test wording'],
@@ -286,12 +288,36 @@ test('gym QR walk-ins sign waivers and only staff can admit them after online bo
       body: new URLSearchParams({ action: 'sign', consent: 'on', version, revision, signer: 'Guardian Example' }),
     })).status, 303);
     assert.equal((await admit(id, csrf, ownerCookie)).status, 303);
+    outcomes.push({ id, csrf });
     const roster = await dashboard();
     assert.match(roster, /Taylor Example/);
     assert.match(roster, new RegExp(`${name}[^]*Gym QR[^]*Admitted[^]*Unresolved`));
   }
   assert.equal(emails.length, 1);
   assert.equal(emails[0].to, 'taylor@example.com');
+  instant = new Date('2026-12-21T17:15:00Z');
+  for (const [index, { id, csrf }] of outcomes.entries()) {
+    assert.equal((await fetch(`${url}/owner/outcomes/${id}`, {
+      method: 'POST', redirect: 'manual', headers: { cookie: ownerCookie },
+      body: new URLSearchParams({ action: 'attendance', status: index === 0 ? 'attended' : 'no_show', csrf }),
+    })).status, 303);
+  }
+  await runFollowUps();
+  assert.match(emails[1].subject, /new trial session/i);
+  const rebook = url + emails[1].text.match(/\/cancel\/[a-f0-9]{48}\/rebook/)[0];
+  const html = await fetch(rebook).then(response => response.text());
+  const request = html.match(/name="request" value="([^"]+)"/)[1];
+  assert.equal((await fetch(rebook, {
+    method: 'POST', body: new URLSearchParams({ request, session: '2026-12-23-1800' }),
+  })).status, 201);
+  const replacement = await fetch(`${url}/owner/outcomes/${request}`, { headers: { cookie: ownerCookie } })
+    .then(response => response.text());
+  assert.match(replacement, /Original entry · Gym QR/);
+  instant = new Date('2026-12-22T08:00:00Z');
+  await runFollowUps();
+  assert.equal(emails.length, 4);
+  assert.match(emails[3].subject, /Thanks for coming/);
+  assert.equal(emails[3].to, 'family@example.com');
 });
 
 test('private cancellation safely frees one slot and rebooking keeps one linked reservation', async t => {
@@ -605,4 +631,136 @@ test('owners can dismiss a matching name and email and leave both trial records 
   assert.match(await (await fetch(path, { headers: { cookie } })).text(), /No possible repeat trials/);
   const secondOutcome = await (await fetch(`${url}/owner/outcomes/${second.get('request')}`, { headers: { cookie } })).text();
   assert.doesNotMatch(secondOutcome, /Booking history/);
+});
+
+test('trial emails use local next-day timing and opt-outs leave booking confirmations enabled', async t => {
+  let instant = new Date('2026-03-26T12:00:00Z');
+  const { url, emails, runFollowUps } = await start(t, {
+    now: () => instant, capacity: 4, publicOrigin: 'https://trials.example.com',
+    owners: { alex: 'test-secret-for-alex' },
+  });
+  const session = '2026-03-27-1800';
+  const registrations = [];
+  for (const [lang, name, email] of [
+    ['de', 'First Attendee', 'attendee@example.com'],
+    ['en', 'Missed Trial', 'missed@example.com'],
+  ]) {
+    const body = await form(url, lang);
+    body.set('session', session);
+    body.set('name', name);
+    body.set('email', email);
+    assert.equal((await book(url, body)).status, 201);
+    registrations.push(body);
+  }
+  async function mark(body, status) {
+    const cookie = await signIn(url, 'alex');
+    const page = `${url}/owner/outcomes/${body.get('request')}`;
+    const html = await fetch(page, { headers: { cookie } }).then(response => response.text());
+    return fetch(page, {
+      method: 'POST', redirect: 'manual', headers: { cookie },
+      body: new URLSearchParams({ action: 'attendance', status, csrf: html.match(/name="csrf" value="([^"]+)"/)[1] }),
+    });
+  }
+  instant = new Date('2026-03-27T18:30:00Z');
+  assert.equal((await mark(registrations[0], 'attended')).status, 303);
+  assert.equal((await mark(registrations[1], 'no_show')).status, 303);
+  await runFollowUps();
+  assert.equal(emails.length, 3);
+  assert.match(emails[2].subject, /new trial session/i);
+  const rebook = url + emails[2].text.match(/\/cancel\/[a-f0-9]{48}\/rebook/)[0];
+  const rebookHtml = await fetch(rebook).then(response => response.text());
+  const request = rebookHtml.match(/name="request" value="([^"]+)"/)[1];
+  assert.equal((await fetch(rebook, {
+    method: 'POST', body: new URLSearchParams({ request, session: '2026-03-30-1800' }),
+  })).status, 201);
+
+  instant = new Date('2026-03-28T07:59:59Z');
+  await runFollowUps();
+  assert.equal(emails.length, 4);
+  instant = new Date('2026-03-28T08:00:00Z');
+  await Promise.all([runFollowUps(), runFollowUps()]);
+  assert.equal(emails.length, 5);
+  assert.match(emails[4].subject, /Danke.*Training/i);
+  const optOut = url + emails[4].text.match(/\/email-preferences\/[a-f0-9]{48}/)[0];
+  assert.equal((await fetch(optOut)).status, 200);
+  assert.equal((await fetch(optOut, { method: 'POST' })).status, 200);
+  const later = await form(url, 'de');
+  later.set('session', '2026-03-30-1930');
+  later.set('email', 'ATTENDEE@example.com');
+  assert.equal((await book(url, later)).status, 201);
+  instant = new Date('2026-03-30T19:00:00Z');
+  assert.equal((await mark(later, 'no_show')).status, 303);
+  await runFollowUps();
+  assert.equal(emails.length, 6);
+});
+
+test('the trial email worker rechecks attendance and conversion and retries with the original delivery key', async t => {
+  let instant = new Date('2026-03-26T12:00:00Z');
+  const attempts = [];
+  const { url, runFollowUps } = await start(t, {
+    now: () => instant, capacity: 6, publicOrigin: 'https://trials.example.com',
+    owners: { alex: 'test-secret-for-alex' },
+    sendConfirmation: async (email, key) => {
+      if (!key.startsWith('trial-follow-up/')) return;
+      attempts.push({ email, key });
+      if (attempts.length === 1) throw new Error('Unconfirmed attempt');
+    },
+  });
+  const session = '2026-03-27-1800';
+  const bookings = [];
+  for (const [name, email] of [
+    ['Retry Trial', 'retry@example.com'],
+    ['Corrected Trial', 'corrected@example.com'],
+    ['Converted Trial', 'converted@example.com'],
+    ['Repeat Trial', 'repeat@example.com'],
+    ['Repeat Trial', 'repeat@example.com'],
+  ]) {
+    const body = await form(url, 'en');
+    body.set('session', session);
+    body.set('name', name);
+    body.set('email', email);
+    assert.equal((await book(url, body)).status, 201);
+    bookings.push(body.get('request'));
+  }
+
+  instant = new Date('2026-03-27T18:30:00Z');
+  let cookie = await signIn(url, 'alex');
+  async function save(id, values) {
+    const path = `${url}/owner/outcomes/${id}`;
+    const html = await fetch(path, { headers: { cookie } }).then(response => response.text());
+    return fetch(path, {
+      method: 'POST', redirect: 'manual', headers: { cookie },
+      body: new URLSearchParams({ ...values, csrf: html.match(/name="csrf" value="([^"]+)"/)[1] }),
+    });
+  }
+  for (const id of bookings) {
+    assert.equal((await save(id, { action: 'attendance', status: 'attended' })).status, 303);
+  }
+  assert.equal((await save(bookings[1], { action: 'attendance', status: 'pending' })).status, 303);
+  assert.equal((await save(bookings[2], { action: 'membership', date: '2026-03-27' })).status, 303);
+  instant = new Date('2026-03-28T08:00:00Z');
+  await runFollowUps();
+  await runFollowUps();
+  assert.equal(attempts.length, 1);
+  instant = new Date('2026-03-28T08:01:00Z');
+  await runFollowUps();
+  await runFollowUps();
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0].email.to, 'retry@example.com');
+  assert.deepEqual(attempts[0], attempts[1]);
+
+  cookie = await signIn(url, 'alex');
+  const review = `${url}/owner/repeat-trials`;
+  const reviewHtml = await fetch(review, { headers: { cookie } }).then(response => response.text());
+  assert.equal((await fetch(review, {
+    method: 'POST', redirect: 'manual', headers: { cookie },
+    body: new URLSearchParams({
+      action: 'merge', first: bookings[3], second: bookings[4],
+      csrf: reviewHtml.match(/name="csrf" value="([^"]+)"/)[1],
+    }),
+  })).status, 303);
+  await runFollowUps();
+  await runFollowUps();
+  assert.equal(attempts.length, 3);
+  assert.equal(attempts[2].email.to, 'repeat@example.com');
 });
