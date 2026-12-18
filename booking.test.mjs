@@ -460,3 +460,55 @@ test('owners see unconfirmed session notices after the provider retry window clo
   assert.equal((await post('retry-session-notices')).status, 303);
   assert.equal(attempts, 1);
 });
+
+test('owners correct attendance and independently record returns and paid membership across local trial days', async t => {
+  let instant = new Date('2026-03-26T12:00:00Z');
+  const { url } = await start(t, {
+    now: () => instant, owners: { alex: 'test-secret-for-alex' },
+  });
+  const session = '2026-03-27-1800';
+  const booking = await form(url, 'en');
+  booking.set('session', session);
+  assert.equal((await book(url, booking)).status, 201);
+  instant = new Date('2026-03-27T19:00:00Z');
+  let cookie = await signIn(url, 'alex');
+  const roster = async () => (await fetch(`${url}/owner?session=${session}`, { headers: { cookie } })).text();
+  const outcomePath = (await roster()).match(/href="([^"]+)">Manage outcomes/)[1];
+  const outcomes = async () => (await fetch(url + outcomePath, { headers: { cookie } })).text();
+  const save = async values => fetch(url + outcomePath, {
+    method: 'POST', redirect: 'manual', headers: { cookie },
+    body: new URLSearchParams({ ...values, csrf: (await outcomes()).match(/name="csrf" value="([^"]+)"/)[1] }),
+  });
+  assert.match(await roster(), /Unresolved/);
+  assert.equal((await fetch(url + outcomePath, { method: 'POST' })).status, 403);
+  assert.equal((await save({ action: 'attendance', status: 'no_show' })).status, 303);
+  assert.match(await roster(), /No-show/);
+  assert.equal((await save({ action: 'attendance', status: 'attended' })).status, 303);
+  assert.match(await roster(), /Attended/);
+  assert.match(await outcomes(), /2026-03-27[^]*2026-04-05/);
+  assert.match(await outcomes(), /Day 1 of 10/);
+  instant = new Date('2026-03-27T23:30:00Z');
+  assert.match(await outcomes(), /Day 2 of 10/);
+
+  instant = new Date('2026-04-05T20:00:00Z');
+  cookie = await signIn(url, 'alex');
+  assert.match(await outcomes(), /Day 10 of 10/);
+  assert.equal((await save({ action: 'visit', visit: '', date: '2026-04-02', time: '18:00' })).status, 303);
+  assert.equal((await save({ action: 'membership', date: '2026-04-05' })).status, 303);
+  const updated = await outcomes();
+  assert.match(updated, /2026-04-02/);
+  assert.match(updated, /Paid membership since 2026-04-05/);
+  const visit = updated.match(/name="visit" value="([a-f0-9-]{36})"/)[1];
+  assert.equal((await save({ action: 'visit', visit, date: '2026-04-03', time: '18:00' })).status, 303);
+  assert.equal((await save({ action: 'attendance', status: 'no_show' })).status, 303);
+  assert.match(await outcomes(), /2026-04-03[^]*2026-04-12/);
+  assert.match(await outcomes(), /Paid membership since 2026-04-05/);
+  assert.equal((await save({ action: 'remove-visit', visit })).status, 303);
+  assert.match(await outcomes(), /Trial has not started/);
+  assert.equal((await save({ action: 'membership', date: '' })).status, 303);
+  assert.match(await outcomes(), /No paid membership recorded/);
+  assert.equal((await save({ action: 'attendance', status: 'cancelled' })).status, 303);
+  assert.match(await roster(), /Cancelled/);
+  assert.equal((await save({ action: 'attendance', status: 'pending' })).status, 303);
+  assert.match(await roster(), /Unresolved/);
+});

@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readForm } from './http-form.mjs';
 import { escape } from './booking-page.mjs';
+import { attendanceLabel, outcomeRoutes } from './outcomes.mjs';
 import { oberurselDate, sessionLabel, upcomingSessions } from './timetable.mjs';
 
 const sessionAge = 8 * 60 * 60;
@@ -63,6 +64,7 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies, cancella
   const cookieName = secureCookies ? '__Secure-vibes-owner' : 'vibes-owner';
   const cookie = (value, age) => `${cookieName}=${value}; HttpOnly; SameSite=Strict; Path=/owner; Max-Age=${age}${secureCookies ? '; Secure' : ''}`;
 
+  const handleOutcomes = outcomeRoutes({ db, capacity, html, redirect });
   const rules = db.prepare('SELECT * FROM trial_session_rules');
   const blocks = db.prepare('SELECT date FROM blocked_trial_dates ORDER BY date');
   const savedSessions = db.prepare('SELECT session, min(label) AS label FROM bookings GROUP BY session ORDER BY session DESC');
@@ -70,7 +72,7 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies, cancella
   const closedSession = db.prepare('SELECT session FROM cancelled_sessions WHERE session = ?');
   const roster = db.prepare(`
     SELECT bookings.request, bookings.name, bookings.email, bookings.class_type, bookings.checked_in_at,
-      bookings.entry_source, bookings.admitted_at, bookings.cancelled_at, previous.label AS previous_label,
+      bookings.entry_source, bookings.admitted_at, bookings.cancelled_at, bookings.attendance_status, previous.label AS previous_label,
       signer, signer_role, version, signed_at
     FROM bookings LEFT JOIN signed_waivers ON signed_waivers.booking = bookings.request
     LEFT JOIN bookings AS previous ON previous.request = bookings.replaces_booking
@@ -117,6 +119,8 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies, cancella
       return res.writeHead(403).end();
     }
 
+    const outcomeMatch = /^\/owner\/outcomes\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.exec(path);
+    if (outcomeMatch) return handleOutcomes(req, res, { match: outcomeMatch, auth, instant });
     const upcoming = upcomingSessions(instant);
     if (req.method === 'GET' && path === '/owner') {
       const bySession = new Map(rules.all().map(row => [row.session, row]));
@@ -160,7 +164,7 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies, cancella
               ${entry.previous_label ? ` · Rebooked from ${escape(entry.previous_label)} · Website` : ''}
               ${entry.entry_source === 'gym_qr'
                 ? ` · Gym QR · ${entry.admitted_at ? 'Admitted' : 'Awaiting admission'}`
-                : entry.checked_in_at ? ' · Checked in' : ''} · ${entry.cancelled_at ? 'Cancelled' : 'Unresolved'}
+                : entry.checked_in_at ? ' · Checked in' : ''} · ${attendanceLabel(entry)} <a href="/owner/outcomes/${escape(entry.request)}">Manage outcomes</a>
               ${entry.version ? `<br>Waiver ${escape(entry.version)} · ${escape(entry.signer)} (${escape(entry.signer_role)}) · ${escape(entry.signed_at)}` : ''}
               ${entry.entry_source === 'gym_qr' && entry.version && !entry.cancelled_at && !entry.admitted_at && date === oberurselDate(instant)
                 ? `<form method="post" action="/owner/admit-walk-in">${csrf}${sessionField}

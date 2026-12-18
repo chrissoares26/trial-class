@@ -41,6 +41,7 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
     if (!columns.has(column)) db.exec(`ALTER TABLE bookings ADD COLUMN ${column} TEXT`);
   }
   if (!columns.has('entry_source')) db.exec("ALTER TABLE bookings ADD COLUMN entry_source TEXT NOT NULL DEFAULT 'website'");
+  if (!columns.has('attendance_status')) db.exec("ALTER TABLE bookings ADD COLUMN attendance_status TEXT NOT NULL DEFAULT 'pending'");
   if (!columns.has('admitted_at')) db.exec('ALTER TABLE bookings ADD COLUMN admitted_at TEXT');
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS bookings_check_in_code ON bookings(check_in_code);
@@ -65,6 +66,16 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
       origin TEXT NOT NULL,
       first_attempt_at INTEGER,
       sent_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS return_visits (
+      id TEXT PRIMARY KEY NOT NULL,
+      trial TEXT NOT NULL REFERENCES bookings(request),
+      visit_at TEXT NOT NULL,
+      UNIQUE (trial, visit_at)
+    );
+    CREATE TABLE IF NOT EXISTS trial_memberships (
+      trial TEXT PRIMARY KEY NOT NULL REFERENCES bookings(request),
+      paid_on TEXT NOT NULL
     );
     COMMIT;
   `);

@@ -38,3 +38,9 @@ The same gym QR page lets walk-ins register for a published session on the curre
 Owners can cancel a session before it starts from the session roster. Session cancellation closes online reservations and walk-in registration for that session. Active website bookings receive a cancellation email in their booking language with a private rebooking link. For walk-ins already at the gym, inform them in person.
 
 The roster shows sent and pending cancellation emails. Retry pending emails from the roster after a delivery error. The retry window lasts 23 hours from the first attempt so retries stay within Resend's 24-hour idempotency window. After that, check Resend for unconfirmed deliveries before contacting those visitors.
+
+## Attendance and trial outcomes
+
+Open **Manage outcomes** on a roster entry to mark attendance, a no-show, or a cancellation, or to return the entry to unresolved. Owners can correct individual outcomes. A cancelled session or a booking already replaced through rebooking stays cancelled.
+
+The earliest confirmed visit is day one of the ten-day trial in Oberursel. If an owner corrects the first attendance, the next confirmed visit, if any, becomes day one. Record return visits with their local date and time. Set or clear the paid membership start date independently. The same trial outcomes remain visible across linked bookings.
