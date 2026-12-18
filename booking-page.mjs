@@ -5,6 +5,8 @@ export const copy = {
     title: 'Dein erstes Training', intro: 'Wähle einen Termin für dein kostenloses Probetraining.',
     session: 'Termin', name: 'Name der teilnehmenden Person', email: 'E-Mail für die Bestätigung',
     submit: 'Probetraining buchen', empty: 'Aktuell sind keine Termine verfügbar.',
+    participant: 'Teilnehmende Person', adult: 'Volljährig', minor: 'Unter 18 Jahre',
+    checkIn: 'Persönlicher Check-in', code: 'Buchungscode für den Check-in vor Ort',
     confirmed: 'Buchung bestätigt', sent: 'Die Bestätigung wurde per E-Mail verschickt.',
     invalid: 'Bitte prüfe deine Angaben und versuche es erneut.',
     unavailable: 'Dieser Termin ist nicht mehr verfügbar. Bitte wähle einen anderen.',
@@ -17,6 +19,8 @@ export const copy = {
     title: 'Your first class', intro: 'Choose a session for your free trial.',
     session: 'Session', name: 'Participant name', email: 'Email for confirmation',
     submit: 'Book my trial', empty: 'There are no sessions available right now.',
+    participant: 'Participant', adult: 'Adult', minor: 'Under 18',
+    checkIn: 'Personal check-in', code: 'Booking code for check-in at the gym',
     confirmed: 'Booking confirmed', sent: 'We sent your confirmation by email.',
     invalid: 'Check your details and try again.',
     unavailable: 'This session is no longer available. Please choose another.',
@@ -41,7 +45,7 @@ export function bookingPage(language, { sessions = [], values = {}, request, out
   } else if (outcome === 'pending') {
     content = `<p role="alert">${words.pending}</p><p><strong>${escape(values.label)}</strong></p>
       <form method="post">${hidden('lang', language)}${hidden('request', request)}
-      ${hidden('session', values.session)}${hidden('name', values.name)}${hidden('email', values.email)}
+      ${hidden('participantType', values.participant_type ?? 'adult')}${hidden('session', values.session)}${hidden('name', values.name)}${hidden('email', values.email)}
       <button>${words.retry}</button></form>`;
   } else {
     if (outcome) content += `<p class="error" role="alert">${words[outcome]}</p>`;
@@ -49,6 +53,10 @@ export function bookingPage(language, { sessions = [], values = {}, request, out
       <form method="post" action="/">${hidden('lang', language)}${hidden('request', request)}
         <label>${words.session}<select name="session" required>${sessions.map(session =>
           `<option value="${session.id}"${session.id === values.session ? ' selected' : ''}>${escape(sessionLabel(session, language))}</option>`).join('')}</select></label>
+        <label>${words.participant}<select name="participantType">
+          <option value="adult">${words.adult}</option>
+          <option value="minor"${values.participant_type === 'minor' ? ' selected' : ''}>${words.minor}</option>
+        </select></label>
         <label>${words.name}<input name="name" required maxlength="100" value="${escape(values.name ?? '')}"></label>
         <label>${words.email}<input name="email" type="email" autocomplete="email" required maxlength="254" value="${escape(values.email ?? '')}"></label>
         <button>${words.submit}</button>
@@ -93,11 +101,16 @@ footer{border-top:1px solid var(--line);padding:1.25rem clamp(1.25rem,6vw,5rem);
 </html>`;
 }
 
-export function confirmationEmail(booking) {
+export function confirmationEmail(booking, publicOrigin) {
   const words = copy[booking.lang];
+  const instructions = [booking.label, address, words.arrival, words.clothing];
+  if (booking.check_in_code) {
+    if (publicOrigin) instructions.push(`${words.checkIn}\n${publicOrigin}/check-in/${booking.check_in_code}`);
+    instructions.push(`${words.code}\n${booking.check_in_code}`);
+  }
   return {
     to: booking.email,
     subject: `VIBES BJJ · ${words.confirmed}`,
-    text: [booking.label, address, words.arrival, words.clothing].join('\n\n'),
+    text: instructions.join('\n\n'),
   };
 }

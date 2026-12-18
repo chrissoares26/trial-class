@@ -1,7 +1,25 @@
 import { createBookingServer } from './booking.mjs';
+import { readFileSync } from 'node:fs';
 
 const { RESEND_API_KEY, RESEND_FROM, BOOKING_DATABASE = 'bookings.sqlite', PORT = '3000' } = process.env;
 if (!RESEND_API_KEY || !RESEND_FROM) throw new Error('Set RESEND_API_KEY and RESEND_FROM before starting');
+
+const localHttp = process.env.OWNER_LOCAL_HTTP === '1';
+const publicUrl = new URL(process.env.BOOKING_PUBLIC_ORIGIN ?? (localHttp ? `http://127.0.0.1:${PORT}` : ''));
+if (publicUrl.href !== `${publicUrl.origin}/` ||
+    (publicUrl.protocol !== 'https:' && !(localHttp && publicUrl.origin === `http://127.0.0.1:${PORT}`))) {
+  throw new Error('Set BOOKING_PUBLIC_ORIGIN to the HTTPS origin serving the booking page');
+}
+
+const gymKey = process.env.CHECK_IN_GYM_KEY;
+if (gymKey && !/^[a-f0-9]{48}$/.test(gymKey)) throw new Error('Generate CHECK_IN_GYM_KEY with openssl rand -hex 24');
+const waiverFile = process.env.APPROVED_WAIVERS_FILE;
+if (waiverFile && !gymKey) throw new Error('Set CHECK_IN_GYM_KEY to enable the gym waiver flow');
+const waivers = waiverFile ? JSON.parse(readFileSync(waiverFile, 'utf8')) : undefined;
+if (waiverFile && !['adult', 'guardian'].every(role => ['version', 'de', 'en'].every(field =>
+  typeof waivers?.[role]?.[field] === 'string' && waivers[role][field].trim()))) {
+  throw new Error('APPROVED_WAIVERS_FILE needs an approved version, de text, and en text for adult and guardian');
+}
 
 const { OWNER_1_USERNAME, OWNER_1_PASSWORD, OWNER_2_USERNAME, OWNER_2_PASSWORD } = process.env;
 const ownerSettings = [OWNER_1_USERNAME, OWNER_1_PASSWORD, OWNER_2_USERNAME, OWNER_2_PASSWORD];
@@ -39,6 +57,9 @@ const server = createBookingServer({
   capacity: Number(process.env.TRIAL_CAPACITY ?? '1'),
   sendConfirmation,
   owners,
-  secureCookies: process.env.OWNER_LOCAL_HTTP !== '1',
+  secureCookies: !localHttp,
+  publicOrigin: publicUrl.origin,
+  waivers,
+  gymKey,
 });
-server.listen(Number(PORT), process.env.OWNER_LOCAL_HTTP === '1' ? '127.0.0.1' : undefined);
+server.listen(Number(PORT), localHttp ? '127.0.0.1' : undefined);

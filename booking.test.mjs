@@ -27,6 +27,7 @@ async function form(url, language) {
     request: html.match(/name="request" value="([^"]+)"/)[1],
     session: '2026-12-21-1800',
     name: 'Taylor Example',
+    participantType: 'adult',
     email: 'taylor@example.com',
   });
 }
@@ -157,4 +158,73 @@ test('both owners can manage the same roster while visitors cannot access it', a
     assert.match(roster, /Unresolved/);
   }
   assert.doesNotMatch(await (await fetch(url)).text(), /Taylor Example/);
+});
+
+const gymKey = 'a'.repeat(48);
+const waivers = {
+  adult: { version: 'test-adult-1', de: 'Testtext Erwachsene', en: 'Adult test wording' },
+  guardian: { version: 'test-guardian-1', de: 'Testtext Sorgeberechtigte', en: 'Guardian test wording' },
+};
+
+test('a guardian retrieves a teenager’s adult-class booking, signs at check-in, and remains pending attendance', async t => {
+  const { url, emails } = await start(t, {
+    owners: { alex: 'test-secret-for-alex' },
+    waivers,
+    gymKey,
+    publicOrigin: 'https://trials.example.com',
+  });
+  const body = await form(url, 'en');
+  body.set('participantType', 'minor');
+  assert.equal((await book(url, body)).status, 201);
+  const link = new URL(emails[0].text.match(/https:\/\/trials\.example\.com\/check-in\/[a-f0-9]+/)[0]);
+  const code = link.pathname.split('/').at(-1);
+  const online = await (await fetch(url + link.pathname)).text();
+  assert.match(online, /Taylor Example/);
+  assert.doesNotMatch(online, /Guardian test wording/);
+  assert.equal((await fetch(`${url}/check-in`, {
+    method: 'POST', body: new URLSearchParams({ code: '0'.repeat(48), lang: 'en' }),
+  })).status, 404);
+  const lookup = await fetch(`${url}/check-in`, {
+    method: 'POST', redirect: 'manual', body: new URLSearchParams({ code, lang: 'en', venue: gymKey }),
+  });
+  assert.equal(lookup.status, 303);
+  const gymPath = lookup.headers.get('location');
+  assert.doesNotMatch(await (await fetch(url + gymPath)).text(), /Guardian test wording/);
+  const cookie = lookup.headers.get('set-cookie').split(';')[0];
+  const waiverPage = await (await fetch(url + gymPath, { headers: { cookie } })).text();
+  assert.match(waiverPage, /Guardian test wording/);
+  const revision = waiverPage.match(/name="revision" value="([^"]+)"/)[1];
+  const signed = await fetch(url + gymPath, {
+    method: 'POST', redirect: 'manual', headers: { cookie },
+    body: new URLSearchParams({ action: 'sign', signer: 'Morgan Example', consent: 'on', version: 'test-guardian-1', revision }),
+  });
+  assert.equal(signed.status, 303);
+  assert.equal((await fetch(url + gymPath, {
+    method: 'POST', redirect: 'manual', body: new URLSearchParams({ action: 'check-in' }),
+  })).status, 303);
+  const roster = await (await fetch(`${url}/owner?session=2026-12-21-1800`, {
+    headers: { cookie: await signIn(url, 'alex') },
+  })).text();
+  assert.match(roster, /Gi adults|NoGi adults/i);
+  assert.match(roster, /Morgan Example/);
+  assert.match(roster, /test-guardian-1/);
+  assert.match(roster, /Checked in · Unresolved/);
+});
+
+test('an adult signs the German waiver online without checking in', async t => {
+  const { url, emails } = await start(t, { waivers, publicOrigin: 'https://trials.example.com' });
+  assert.equal((await book(url, await form(url, 'de'))).status, 201);
+  const path = emails[0].text.match(/https:\/\/trials\.example\.com(\/check-in\/[a-f0-9]+)/)[1];
+  const waiverPage = await (await fetch(url + path)).text();
+  assert.match(waiverPage, /Testtext Erwachsene/);
+  const revision = waiverPage.match(/name="revision" value="([^"]+)"/)[1];
+  const signed = await fetch(url + path, {
+    method: 'POST', redirect: 'manual',
+    body: new URLSearchParams({ action: 'sign', consent: 'on', version: 'test-adult-1', revision }),
+  });
+  assert.equal(signed.status, 303);
+  const after = await (await fetch(url + path)).text();
+  assert.match(after, /Erklärung unterschrieben/);
+  assert.match(after, /Einchecken/);
+  assert.doesNotMatch(after, /Eingecheckt/);
 });

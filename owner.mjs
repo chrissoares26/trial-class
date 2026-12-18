@@ -66,7 +66,11 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
   const rules = db.prepare('SELECT * FROM trial_session_rules');
   const blocks = db.prepare('SELECT date FROM blocked_trial_dates ORDER BY date');
   const savedSessions = db.prepare('SELECT session, min(label) AS label FROM bookings GROUP BY session ORDER BY session DESC');
-  const roster = db.prepare('SELECT name, email FROM bookings WHERE session = ? ORDER BY name');
+  const roster = db.prepare(`
+    SELECT bookings.name, email, class_type, checked_in_at, signer, signer_role, version, signed_at
+    FROM bookings LEFT JOIN signed_waivers ON signed_waivers.booking = bookings.request
+    WHERE session = ? ORDER BY bookings.name
+  `);
   const saveRule = db.prepare(`
     INSERT INTO trial_session_rules (session, eligible, capacity) VALUES (?, ?, ?)
     ON CONFLICT(session) DO UPDATE SET eligible = excluded.eligible, capacity = excluded.capacity
@@ -129,7 +133,9 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
         <div class="grid">
           <section><h2>Session roster</h2>
             ${entries.length ? `<ul>${entries.map(entry =>
-              `<li><strong>${escape(entry.name)}</strong> · ${escape(entry.email)} · Unresolved</li>`).join('')}</ul>` : '<p>No reservations for this session.</p>'}
+              `<li><strong>${escape(entry.name)}</strong> · ${escape(entry.email)}${entry.class_type ? ` · ${escape(entry.class_type)}` : ''}
+              ${entry.checked_in_at ? ' · Checked in' : ''} · Unresolved
+              ${entry.version ? `<br>Waiver ${escape(entry.version)} · ${escape(entry.signer)} (${escape(entry.signer_role)}) · ${escape(entry.signed_at)}` : ''}</li>`).join('')}</ul>` : '<p>No reservations for this session.</p>'}
           </section>
           ${editable ? `<section><h2>Trial availability</h2>
             <form method="post" action="/owner/availability">${csrf}${sessionField}

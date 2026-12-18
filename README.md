@@ -7,7 +7,7 @@ node --test
 node --env-file=.env server.mjs
 ```
 
-Set `RESEND_API_KEY` and `RESEND_FROM` in the environment or an untracked `.env` file. Use a Resend sender on a verified domain. Open http://localhost:3000 and choose DE or EN. The server sends a real confirmation for each new booking.
+Set `RESEND_API_KEY` and `RESEND_FROM` in the environment or an untracked `.env` file. Use a Resend sender on a verified domain. For a local run set `OWNER_LOCAL_HTTP=1` and open http://127.0.0.1:3000. For a hosted run set `BOOKING_PUBLIC_ORIGIN` to the public HTTPS origin so the personal check-in links work. The server sends a real confirmation for each new booking.
 
 The booking page offers the next 14 Oberursel calendar days from the published weekly timetable. Set `TRIAL_CAPACITY` to the default number of trial visitors per session. The default is one.
 
@@ -22,3 +22,9 @@ Serve the dashboard over HTTPS so the secure session cookie is available. For lo
 SQLite defaults to `bookings.sqlite`. Set `BOOKING_DATABASE` to a persistent file path when hosting so reservations survive restarts, and use the same file for all instances of the booking server. `PORT` defaults to 3000.
 
 If email delivery fails, the visitor keeps their reserved spot and can retry from the response page. The retry uses the same Resend idempotency key.
+
+## Check-in and waivers
+
+Set `CHECK_IN_GYM_KEY` to a generated value from `openssl rand -hex 24` and point the gym QR code at `/check-in?venue=<CHECK_IN_GYM_KEY>` on the booking origin. Guardian signing requires the gym QR link plus the private booking code; the gym signing session lasts 30 minutes. Keep the gym QR displayed at the gym and out of public web pages and access logs. Visitors can open the private link in their confirmation or enter its booking code after scanning the gym QR. The code grants access to that booking, so share it only with the participant or their guardian and keep it out of access logs. Older reservations keep their roster entries and do not have a check-in code from their original confirmation.
+
+Set `APPROVED_WAIVERS_FILE` to a JSON file with top-level `adult` and `guardian` records. Each record requires a `version` identifier and the full owner-approved plain text under `de` and `en`. Use a new version identifier when approved wording changes. Signing stays unavailable until the file is configured. Each signature preserves the wording shown, its language and version, the signer and role, and the signing time. Check-in remains separate from staff-confirmed attendance.
