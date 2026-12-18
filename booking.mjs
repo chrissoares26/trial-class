@@ -17,8 +17,18 @@ const cutoff = 2 * 60 * 60 * 1000;
 const languageFor = value => value === 'en' ? 'en' : 'de';
 const requestIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
-export function createBookingServer({ databasePath, now = () => new Date(), capacity, sendConfirmation, owners = {}, secureCookies = false, waivers, publicOrigin, gymKey, followUpIntervalMs = 0 }) {
+export function createBookingServer({
+  databasePath, now = () => new Date(), capacity, sendConfirmation, owners = {}, secureCookies = false,
+  waivers, publicOrigin, gymKey, followUpIntervalMs = 0, introVideoUrl,
+}) {
   if (!Number.isSafeInteger(capacity) || capacity < 1) throw new Error('Capacity must be a positive integer');
+  if (introVideoUrl) {
+    const video = URL.canParse(introVideoUrl) ? new URL(introVideoUrl) : null;
+    if (video?.protocol !== 'https:' || video.username || video.password) {
+      throw new Error('BOOKING_INTRO_VIDEO_URL must be an HTTPS URL without embedded credentials');
+    }
+    introVideoUrl = video.href;
+  }
   const db = new DatabaseSync(databasePath, { timeout: 5000 });
   db.exec(`
     BEGIN IMMEDIATE;
@@ -159,7 +169,7 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
         'X-Frame-Options': 'DENY',
         'X-Robots-Tag': 'noindex',
       });
-      res.end(bookingPage(language, options));
+      res.end(bookingPage(language, { ...options, introVideoUrl }));
     };
     try {
       const url = new URL(req.url, 'http://localhost');

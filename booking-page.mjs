@@ -3,6 +3,7 @@ import { sessionLabel } from './timetable.mjs';
 export const copy = {
   de: {
     title: 'Dein erstes Training', intro: 'Wähle einen Termin für dein kostenloses Probetraining.',
+    video: 'Einblick ins Probetraining',
     session: 'Termin', name: 'Name der teilnehmenden Person', email: 'E-Mail für die Bestätigung',
     submit: 'Probetraining buchen', empty: 'Aktuell sind keine Termine verfügbar.',
     participant: 'Teilnehmende Person', adult: 'Volljährig', minor: 'Unter 18 Jahre',
@@ -22,6 +23,7 @@ export const copy = {
   },
   en: {
     title: 'Your first class', intro: 'Choose a session for your free trial.',
+    video: 'Trial class introduction',
     session: 'Session', name: 'Participant name', email: 'Email for confirmation',
     submit: 'Book my trial', empty: 'There are no sessions available right now.',
     participant: 'Participant', adult: 'Adult', minor: 'Under 18',
@@ -46,7 +48,7 @@ const escapes = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&
 export const escape = value => String(value).replace(/[&<>"']/g, char => escapes[char]);
 const hidden = (name, value) => `<input type="hidden" name="${name}" value="${escape(value)}">`;
 
-export function bookingPage(language, { sessions = [], values = {}, request, outcome, action = "/", previous } = {}) {
+export function bookingPage(language, { sessions = [], values = {}, request, outcome, action = '/', previous, introVideoUrl } = {}) {
   const words = copy[language];
   const title = ['confirmed', 'cancel', 'cancelled', 'optOut', 'optedOut'].includes(outcome) ? words[outcome] : words.title;
   const sessionDetails = values.label ? `<p><strong>${escape(values.label)}</strong></p>` : '';
@@ -69,6 +71,9 @@ export function bookingPage(language, { sessions = [], values = {}, request, out
       <button>${words.retry}</button></form>`;
   } else {
     if (outcome) content += `<p class="error" role="alert">${words[outcome]}</p>`;
+    if (introVideoUrl && action === '/' && sessions.length) {
+      content += `<video controls playsinline preload="none" aria-label="${words.video}" src="${escape(introVideoUrl)}"></video>`;
+    }
     content += sessions.length ? `
       <form method="post" action="${escape(action)}">${hidden('lang', language)}${hidden('request', request)}
         <label>${words.session}<select name="session" required>${sessions.map(session =>
@@ -102,6 +107,7 @@ main{width:min(72rem,100%);margin:auto;padding:clamp(2rem,7vw,6rem) clamp(1.25re
 h1{font:500 clamp(3rem,7vw,6.25rem)/.97 Georgia,serif;letter-spacing:-.06em;margin:0}
 .booking{border-top:4px solid var(--green);padding-top:1rem}
 .booking p:first-child{margin-top:0}
+.booking video{display:block;width:100%;aspect-ratio:16/9;background:var(--ink);margin-bottom:1rem}
 form{display:grid;gap:1rem}
 label{display:grid;gap:.3rem;font-weight:600}
 input,select,button{width:100%;font:inherit;padding:.75rem;border:1px solid var(--line);border-radius:0;color:var(--ink);background:#fffdf6}

@@ -852,3 +852,27 @@ test('pilot report counts only completed Oberursel windows and updates after out
   assert.equal((await save(fixtures[1], { action: 'attendance', status: 'no_show' })).status, 303);
   row(await read(), 'Second visit within 14 days', ['1', '2', '50%', '1']);
 });
+
+test('only the booking form shows the configured intro video in both visitor languages', async t => {
+  const { url } = await start(t, { introVideoUrl: 'https://media.example.com/vibes-intro.mp4?version=1&locale=both' });
+  for (const [lang, heading] of [['de', 'Einblick ins Probetraining'], ['en', 'Trial class introduction']]) {
+    const page = await fetch(`${url}/?lang=${lang}`).then(response => response.text());
+    assert.match(page, new RegExp(`<video[^>]+aria-label="${heading}"`));
+    assert.match(page, /src="https:\/\/media\.example\.com\/vibes-intro\.mp4\?version=1&amp;locale=both"/);
+    assert.ok(page.indexOf('<video') < page.indexOf('<form'));
+  }
+  assert.equal((await book(url, await form(url, 'en'))).status, 201);
+  const checkIn = await fetch(`${url}/check-in`).then(response => response.text());
+  assert.doesNotMatch(checkIn, /<video/);
+});
+
+test('the booking page works without an optional video and rejects an insecure configured URL', async t => {
+  const { url } = await start(t);
+  const page = await fetch(url).then(response => response.text());
+  assert.match(page, /<form/);
+  assert.doesNotMatch(page, /<video/);
+  assert.throws(() => createBookingServer({
+    databasePath: ':memory:', capacity: 1, sendConfirmation: async () => {},
+    introVideoUrl: 'http://media.example.com/vibes-intro.mp4',
+  }), /HTTPS/);
+});

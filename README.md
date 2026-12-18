@@ -11,6 +11,8 @@ Set `RESEND_API_KEY` and `RESEND_FROM` in the environment or an untracked `.env`
 
 The booking page offers the next 14 Oberursel calendar days from the published weekly timetable. Set `TRIAL_CAPACITY` to the default number of trial visitors per session. The default is one.
 
+See the [pilot launch and review runbook](docs/pilot-launch.md) for owner approvals, staging rehearsal, the website and gym QR handoff, and the four-week readout. An optional Vibes-supplied intro video can be configured through `BOOKING_INTRO_VIDEO_URL`, a direct HTTPS media URL.
+
 ## Owner dashboard
 
 Set `OWNER_1_USERNAME`, `OWNER_1_PASSWORD`, `OWNER_2_USERNAME`, and `OWNER_2_PASSWORD` in the server environment. Generate a separate password for each owner with `openssl rand -hex 24`. Without owner credentials, owner sign-in is disabled.
