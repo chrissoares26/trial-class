@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readForm } from './http-form.mjs';
 import { escape } from './booking-page.mjs';
 import { attendanceLabel, outcomeRoutes } from './outcomes.mjs';
+import { repeatTrialRoutes } from './repeat-trials.mjs';
 import { oberurselDate, sessionLabel, upcomingSessions } from './timetable.mjs';
 
 const sessionAge = 8 * 60 * 60;
@@ -64,6 +65,7 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies, cancella
   const cookieName = secureCookies ? '__Secure-vibes-owner' : 'vibes-owner';
   const cookie = (value, age) => `${cookieName}=${value}; HttpOnly; SameSite=Strict; Path=/owner; Max-Age=${age}${secureCookies ? '; Secure' : ''}`;
 
+  const handleRepeats = repeatTrialRoutes({ db, html, redirect });
   const handleOutcomes = outcomeRoutes({ db, capacity, html, redirect });
   const rules = db.prepare('SELECT * FROM trial_session_rules');
   const blocks = db.prepare('SELECT date FROM blocked_trial_dates ORDER BY date');
@@ -119,6 +121,7 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies, cancella
       return res.writeHead(403).end();
     }
 
+    if (path === '/owner/repeat-trials') return handleRepeats(req, res, auth);
     const outcomeMatch = /^\/owner\/outcomes\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.exec(path);
     if (outcomeMatch) return handleOutcomes(req, res, { match: outcomeMatch, auth, instant });
     const upcoming = upcomingSessions(instant);
@@ -144,6 +147,7 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies, cancella
       const entries = selected ? roster.all(selected) : [];
       html(res, 200, 'Trial sessions', `
         <form method="post" action="/owner/logout">${csrf}<button>Sign out</button></form>
+        <p><a href="/owner/repeat-trials">Possible repeat trials</a></p>
         <form action="/owner">
           <label>Session<select name="session">${[...rosterOptions].map(([id, label]) =>
             `<option value="${escape(id)}"${id === selected ? ' selected' : ''}>${escape(label)}</option>`).join('')}</select></label>

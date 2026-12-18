@@ -9,6 +9,7 @@ import { ownerRoutes } from './owner.mjs';
 
 import { checkInRoutes } from './check-in.mjs';
 import { sessionCancellations } from './session-cancellation.mjs';
+import { migrateTrialIdentity } from './trial-identity.mjs';
 
 const cutoff = 2 * 60 * 60 * 1000;
 const languageFor = value => value === 'en' ? 'en' : 'de';
@@ -77,8 +78,9 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
       trial TEXT PRIMARY KEY NOT NULL REFERENCES bookings(request),
       paid_on TEXT NOT NULL
     );
-    COMMIT;
   `);
+  migrateTrialIdentity(db);
+  db.exec('COMMIT');
   const handleCheckIn = checkInRoutes({ db, waivers, now, gymKey, secureCookies });
   const counts = db.prepare(`
     SELECT session, count(*) AS total FROM bookings

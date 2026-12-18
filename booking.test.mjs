@@ -512,3 +512,97 @@ test('owners correct attendance and independently record returns and paid member
   assert.equal((await save({ action: 'attendance', status: 'pending' })).status, 303);
   assert.match(await roster(), /Unresolved/);
 });
+
+test('owners merge a website and QR repeat trial without merging a sibling on the same email', async t => {
+  let instant = new Date('2026-12-21T14:00:00Z');
+  const { url } = await start(t, {
+    now: () => instant, capacity: 4, owners: { alex: 'test-secret-for-alex' }, gymKey, waivers,
+  });
+  const first = await form(url, 'en');
+  first.set('participantType', 'minor');
+  first.set('name', ' Taylor Example ');
+  assert.equal((await book(url, first)).status, 201);
+  const sibling = await form(url, 'en');
+  sibling.set('participantType', 'minor');
+  sibling.set('name', 'Sibling Example');
+  assert.equal((await book(url, sibling)).status, 201);
+
+  instant = new Date('2026-12-23T16:30:00Z');
+  const registerUrl = `${url}/check-in/walk-in?lang=en&venue=${gymKey}`;
+  const registration = await (await fetch(registerUrl)).text();
+  const walkIn = registration.match(/name="request" value="([^"]+)"/)[1];
+  const response = await fetch(registerUrl, {
+    method: 'POST', redirect: 'manual',
+    body: new URLSearchParams({
+      request: walkIn, session: '2026-12-23-1800', name: 'TAYLOR   EXAMPLE',
+      participantType: 'minor', email: 'TAYLOR@example.com',
+    }),
+  });
+  assert.equal(response.status, 303);
+  const cookie = await signIn(url, 'alex');
+  const roster = await (await fetch(`${url}/owner?session=${first.get('session')}`, { headers: { cookie } })).text();
+  assert.match(roster, /Possible repeat trials/);
+  const repeats = `${url}/owner/repeat-trials`;
+  assert.equal((await fetch(repeats, { redirect: 'manual' })).status, 403);
+  const repeatPage = () => fetch(repeats, { headers: { cookie } }).then(result => result.text());
+  const flagged = await repeatPage();
+  assert.match(flagged, /Taylor Example/);
+  assert.match(flagged, /Gym QR/);
+  assert.doesNotMatch(flagged, /Sibling Example/);
+  async function saveOutcome(id, values) {
+    const path = `${url}/owner/outcomes/${id}`;
+    const html = await (await fetch(path, { headers: { cookie } })).text();
+    return fetch(path, {
+      method: 'POST', redirect: 'manual', headers: { cookie },
+      body: new URLSearchParams({ ...values, csrf: html.match(/name="csrf" value="([^"]+)"/)[1] }),
+    });
+  }
+  assert.equal((await saveOutcome(first.get('request'), { action: 'attendance', status: 'attended' })).status, 303);
+  assert.equal((await saveOutcome(first.get('request'), { action: 'visit', date: '2026-12-23', time: '10:00' })).status, 303);
+  assert.equal((await saveOutcome(walkIn, { action: 'membership', date: '2026-12-23' })).status, 303);
+  const merge = () => fetch(repeats, {
+    method: 'POST', redirect: 'manual', headers: { cookie },
+    body: new URLSearchParams({
+      action: 'merge', first: first.get('request'), second: walkIn,
+      csrf: flagged.match(/name="csrf" value="([^"]+)"/)[1],
+    }),
+  });
+  assert.equal((await merge()).status, 303);
+  assert.equal((await merge()).status, 303);
+  assert.match(await repeatPage(), /No possible repeat trials/);
+
+  for (const id of [first.get('request'), walkIn]) {
+    const detail = await (await fetch(`${url}/owner/outcomes/${id}`, { headers: { cookie } })).text();
+    assert.match(detail, /Original entry · Website/);
+    assert.match(detail, /Booking history[^]*Website[^]*Gym QR/);
+    assert.match(detail, /2026-12-21[^]*2026-12-30/);
+    assert.match(detail, /Return visit · 2026-12-23 10:00/);
+    assert.match(detail, /Paid membership since 2026-12-23/);
+  }
+  const siblingPage = await (await fetch(`${url}/owner/outcomes/${sibling.get('request')}`, { headers: { cookie } })).text();
+  assert.match(siblingPage, /Trial has not started/);
+  assert.match(siblingPage, /No paid membership recorded/);
+});
+
+test('owners can dismiss a matching name and email and leave both trial records separate', async t => {
+  const { url } = await start(t, { capacity: 2, owners: { alex: 'test-secret-for-alex' } });
+  const first = await form(url, 'en');
+  const second = await form(url, 'en');
+  assert.equal((await book(url, first)).status, 201);
+  assert.equal((await book(url, second)).status, 201);
+  const cookie = await signIn(url, 'alex');
+  const path = `${url}/owner/repeat-trials`;
+  const review = await (await fetch(path, { headers: { cookie } })).text();
+  const csrf = review.match(/name="csrf" value="([^"]+)"/)[1];
+  async function resolve(action) {
+    return fetch(path, {
+      method: 'POST', redirect: 'manual', headers: { cookie },
+      body: new URLSearchParams({ first: first.get('request'), second: second.get('request'), csrf, action }),
+    });
+  }
+  assert.equal((await resolve('separate')).status, 303);
+  assert.equal((await resolve('merge')).status, 409);
+  assert.match(await (await fetch(path, { headers: { cookie } })).text(), /No possible repeat trials/);
+  const secondOutcome = await (await fetch(`${url}/owner/outcomes/${second.get('request')}`, { headers: { cookie } })).text();
+  assert.doesNotMatch(secondOutcome, /Booking history/);
+});

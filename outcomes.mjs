@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { escape } from './booking-page.mjs';
 import { readForm } from './http-form.mjs';
 import { oberurselDate } from './timetable.mjs';
+import { entrySourceLabel } from './trial-identity.mjs';
 
 const statusLabels = {
   pending: 'Unresolved',
@@ -29,18 +30,12 @@ export function attendanceLabel(entry) {
 }
 
 export function outcomeRoutes({ db, capacity, html, redirect }) {
-  const chain = db.prepare(`
-    WITH RECURSIVE ancestors AS (
-      SELECT * FROM bookings WHERE request = ?
-      UNION ALL
-      SELECT previous.* FROM bookings AS previous JOIN ancestors ON previous.request = ancestors.replaces_booking
-    ), trial AS (
-      SELECT * FROM ancestors WHERE replaces_booking IS NULL
-      UNION ALL
-      SELECT next.* FROM bookings AS next JOIN trial ON next.replaces_booking = trial.request
-    )
-    SELECT * FROM trial
+  const identity = db.prepare('SELECT trial FROM booking_trials WHERE booking = ?');
+  const history = db.prepare(`
+    SELECT bookings.* FROM booking_trials JOIN bookings ON bookings.request = booking_trials.booking
+    WHERE booking_trials.trial = ? ORDER BY bookings.session, bookings.request
   `);
+  const firstAttendance = db.prepare('SELECT min(visit_at) AS first FROM trial_attendance WHERE trial = ?');
   const closed = db.prepare('SELECT session FROM cancelled_sessions WHERE session = ?');
   const currentCapacity = db.prepare(`
     SELECT count(*) AS booked,
@@ -69,23 +64,24 @@ export function outcomeRoutes({ db, capacity, html, redirect }) {
     const today = oberurselDate(instant);
     const localNow = `${today}T${localClock.format(instant)}`;
     const load = () => {
-      const bookings = chain.all(id);
+      const root = identity.get(id)?.trial;
+      if (!root) return null;
+      const bookings = history.all(root);
       const entry = bookings.find(booking => booking.request === id);
-      if (!entry) return null;
-      const root = bookings.find(booking => booking.replaces_booking === null).request;
+      const originalSource = bookings.find(booking => booking.request === root).entry_source;
       const recorded = visits.all(root);
       const attended = bookings.filter(booking => booking.attendance_status === 'attended' && !booking.cancelled_at)
         .map(booking => sessionMinute(booking.session));
-      const first = [...attended, ...recorded.map(visit => visit.visit_at)].sort()[0];
+      const { first } = firstAttendance.get(root);
       const cancelledSession = Boolean(closed.get(entry.session));
       const superseded = bookings.some(booking => booking.replaces_booking === id);
-      return { entry, root, recorded, first, attended, cancelledSession, superseded };
+      return { entry, root, recorded, first, attended, cancelledSession, superseded, originalSource, bookings };
     };
 
     if (req.method === 'GET') {
       const trial = load();
       if (!trial) return res.writeHead(404).end();
-      const { entry, root, first, recorded, cancelledSession, superseded } = trial;
+      const { entry, root, first, recorded, cancelledSession, superseded, originalSource, bookings } = trial;
       const start = first?.slice(0, 10);
       const startTime = start ? Date.parse(`${start}T00:00:00Z`) : null;
       const end = start && new Date(startTime + 9 * calendarDay).toISOString().slice(0, 10);
@@ -106,6 +102,7 @@ export function outcomeRoutes({ db, capacity, html, redirect }) {
       return html(res, 200, 'Trial outcomes', `
         <p><a href="/owner?session=${encodeURIComponent(entry.session)}">Back to session roster</a></p>
         <p><strong>${escape(entry.name)}</strong> · ${escape(entry.label)}</p>
+        <p>Original entry · ${entrySourceLabel(originalSource)}</p>
         <p>${trialSummary}</p>
         <div class="grid">
           <section><h2>Attendance</h2>
@@ -127,7 +124,11 @@ export function outcomeRoutes({ db, capacity, html, redirect }) {
               <button name="action" value="membership">Save membership</button>
             </form>
           </section>
-        </div>`);
+        </div>
+        ${bookings.length > 1 ? `<section><h2>Booking history</h2><ul>
+          ${bookings.map(booking => `<li><a href="/owner/outcomes/${escape(booking.request)}">${escape(booking.label)}</a>
+            · ${entrySourceLabel(booking.entry_source)} · ${attendanceLabel(booking)}</li>`).join('')}
+        </ul></section>` : ''}`);
     }
 
     if (req.method !== 'POST') return res.writeHead(405, { Allow: 'GET, POST' }).end();

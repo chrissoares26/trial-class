@@ -44,3 +44,9 @@ The roster shows sent and pending cancellation emails. Retry pending emails from
 Open **Manage outcomes** on a roster entry to mark attendance, a no-show, or a cancellation, or to return the entry to unresolved. Owners can correct individual outcomes. A cancelled session or a booking already replaced through rebooking stays cancelled.
 
 The earliest confirmed visit is day one of the ten-day trial in Oberursel. If an owner corrects the first attendance, the next confirmed visit, if any, becomes day one. Record return visits with their local date and time. Set or clear the paid membership start date independently. The same trial outcomes remain visible across linked bookings.
+
+## Repeat trial review
+
+Open **Possible repeat trials** in the owner dashboard to compare registrations with the same participant name and contact email, ignoring case and extra spaces in names. A shared email alone does not group siblings. Confirm the match to merge the trial histories or choose **Keep separate** if they are different participants.
+
+A merge keeps the original registration's entry source and combines recorded visits. If both histories have paid membership dates, the earlier date is kept and can be corrected from **Manage outcomes**. Bookings and signed waivers remain on their respective sessions, and a merge does not release reserved places. Resolve any excess reservation separately from the roster.
