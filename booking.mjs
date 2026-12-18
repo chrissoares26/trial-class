@@ -39,6 +39,8 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
   for (const column of ['participant_type', 'class_type', 'check_in_code', 'checked_in_at']) {
     if (!columns.has(column)) db.exec(`ALTER TABLE bookings ADD COLUMN ${column} TEXT`);
   }
+  if (!columns.has('entry_source')) db.exec("ALTER TABLE bookings ADD COLUMN entry_source TEXT NOT NULL DEFAULT 'website'");
+  if (!columns.has('admitted_at')) db.exec('ALTER TABLE bookings ADD COLUMN admitted_at TEXT');
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS bookings_check_in_code ON bookings(check_in_code);
     CREATE TABLE IF NOT EXISTS signed_waivers (
@@ -53,7 +55,10 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
     COMMIT;
   `);
   const handleCheckIn = checkInRoutes({ db, waivers, now, gymKey, secureCookies });
-  const counts = db.prepare('SELECT session, count(*) AS total FROM bookings GROUP BY session');
+  const counts = db.prepare(`
+    SELECT session, count(*) AS total FROM bookings
+    WHERE entry_source = 'website' OR admitted_at IS NOT NULL GROUP BY session
+  `);
   const rules = db.prepare('SELECT * FROM trial_session_rules');
   const blockedDates = db.prepare('SELECT date FROM blocked_trial_dates');
   const handleOwner = ownerRoutes({ db, owners, now, capacity, secureCookies });
@@ -63,7 +68,7 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
     WHERE ? < ? - ?
       AND NOT EXISTS (SELECT 1 FROM blocked_trial_dates WHERE date = ?)
       AND coalesce((SELECT eligible FROM trial_session_rules WHERE session = ?), 1) = 1
-      AND (SELECT count(*) FROM bookings WHERE session = ?) <
+      AND (SELECT count(*) FROM bookings WHERE session = ? AND (entry_source = 'website' OR admitted_at IS NOT NULL)) <
         coalesce((SELECT capacity FROM trial_session_rules WHERE session = ?), ?)
     ON CONFLICT(request) DO NOTHING
   `);
@@ -160,7 +165,7 @@ export function createBookingServer({ databasePath, now = () => new Date(), capa
           session.id.slice(0, 10), session.id, session.id, session.id, capacity);
       }
       const booking = find.get(id);
-      if (!booking || Object.entries(values).some(([field, value]) => (booking[field] ?? (field === 'participant_type' ? 'adult' : null)) !== value)) {
+      if (!booking || booking.entry_source !== 'website' || Object.entries(values).some(([field, value]) => (booking[field] ?? (field === 'participant_type' ? 'adult' : null)) !== value)) {
         retryForm(409, 'unavailable');
         return;
       }

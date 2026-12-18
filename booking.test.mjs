@@ -228,3 +228,68 @@ test('an adult signs the German waiver online without checking in', async t => {
   assert.match(after, /Einchecken/);
   assert.doesNotMatch(after, /Eingecheckt/);
 });
+
+test('gym QR walk-ins sign waivers and only staff can admit them after online booking closes', async t => {
+  let instant = new Date('2026-12-21T14:59:59Z');
+  const { url, emails } = await start(t, {
+    now: () => instant,
+    owners: { alex: 'test-secret-for-alex' },
+    gymKey,
+    waivers,
+  });
+  const session = '2026-12-21-1800';
+  assert.equal((await book(url, await form(url, 'en'))).status, 201);
+  instant = new Date('2026-12-21T15:30:00Z');
+  const qr = `${url}/check-in?lang=en&venue=${gymKey}`;
+  const qrPage = await (await fetch(qr)).text();
+  assert.match(qrPage, /Find my booking/);
+  const registerUrl = url + qrPage.match(/href="([^"]+)">Register as a walk-in/)[1].replaceAll('&amp;', '&');
+  const ownerCookie = await signIn(url, 'alex');
+  const dashboard = async () => (await fetch(`${url}/owner?session=${session}`, { headers: { cookie: ownerCookie } })).text();
+  const admit = (id, csrf, cookie) => fetch(`${url}/owner/admit-walk-in`, {
+    method: 'POST', redirect: 'manual', headers: cookie ? { cookie } : {},
+    body: new URLSearchParams({ session, booking: id, csrf }),
+  });
+  assert.doesNotMatch(await (await fetch(url)).text(), new RegExp(session));
+  for (const [participantType, name, version, wording] of [
+    ['adult', 'Adult Walk-in', 'test-adult-1', 'Adult test wording'],
+    ['minor', 'Teen Walk-in', 'test-guardian-1', 'Guardian test wording'],
+  ]) {
+    const registration = await (await fetch(registerUrl)).text();
+    const id = registration.match(/name="request" value="([^"]+)"/)[1];
+    const response = await fetch(registerUrl, {
+      method: 'POST', redirect: 'manual',
+      body: new URLSearchParams({ request: id, session, name, participantType, email: 'family@example.com' }),
+    });
+    assert.equal(response.status, 303);
+    const location = response.headers.get('location');
+    let cookie = response.headers.get('set-cookie').split(';')[0];
+    if (participantType === 'adult') {
+      instant = new Date('2026-12-21T16:01:00Z');
+      const expired = await (await fetch(url + location, { headers: { cookie } })).text();
+      assert.doesNotMatch(expired, /Adult test wording/);
+      const code = expired.match(/<code>([a-f0-9]{48})<\/code>/)[1];
+      const resume = await fetch(qr, {
+        method: 'POST', redirect: 'manual', body: new URLSearchParams({ code, lang: 'en', venue: gymKey }),
+      });
+      assert.equal(resume.headers.get('location'), location);
+      cookie = resume.headers.get('set-cookie').split(';')[0];
+    }
+    const signing = await (await fetch(url + location, { headers: { cookie } })).text();
+    assert.match(signing, new RegExp(wording));
+    const csrf = (await dashboard()).match(/name="csrf" value="([^"]+)"/)[1];
+    assert.equal((await admit(id, csrf)).status, 403);
+    assert.equal((await admit(id, csrf, ownerCookie)).status, 409);
+    const revision = signing.match(/name="revision" value="([^"]+)"/)[1];
+    assert.equal((await fetch(url + location, {
+      method: 'POST', redirect: 'manual', headers: { cookie },
+      body: new URLSearchParams({ action: 'sign', consent: 'on', version, revision, signer: 'Guardian Example' }),
+    })).status, 303);
+    assert.equal((await admit(id, csrf, ownerCookie)).status, 303);
+    const roster = await dashboard();
+    assert.match(roster, /Taylor Example/);
+    assert.match(roster, new RegExp(`${name}[^]*Gym QR[^]*Admitted[^]*Unresolved`));
+  }
+  assert.equal(emails.length, 1);
+  assert.equal(emails[0].to, 'taylor@example.com');
+});

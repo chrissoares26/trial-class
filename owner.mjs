@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readForm } from './http-form.mjs';
 import { escape } from './booking-page.mjs';
-import { sessionLabel, upcomingSessions } from './timetable.mjs';
+import { oberurselDate, sessionLabel, upcomingSessions } from './timetable.mjs';
 
 const sessionAge = 8 * 60 * 60;
 const token = () => randomBytes(32).toString('hex');
@@ -67,9 +67,15 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
   const blocks = db.prepare('SELECT date FROM blocked_trial_dates ORDER BY date');
   const savedSessions = db.prepare('SELECT session, min(label) AS label FROM bookings GROUP BY session ORDER BY session DESC');
   const roster = db.prepare(`
-    SELECT bookings.name, email, class_type, checked_in_at, signer, signer_role, version, signed_at
+    SELECT request, bookings.name, email, class_type, checked_in_at, entry_source, admitted_at, signer, signer_role, version, signed_at
     FROM bookings LEFT JOIN signed_waivers ON signed_waivers.booking = bookings.request
     WHERE session = ? ORDER BY bookings.name
+  `);
+  const admitWalkIn = db.prepare(`
+    UPDATE bookings SET admitted_at = coalesce(admitted_at, ?)
+    WHERE request = ? AND session = ? AND entry_source = 'gym_qr'
+      AND substr(session, 1, 10) = ?
+      AND EXISTS (SELECT 1 FROM signed_waivers WHERE booking = bookings.request)
   `);
   const saveRule = db.prepare(`
     INSERT INTO trial_session_rules (session, eligible, capacity) VALUES (?, ?, ?)
@@ -134,8 +140,13 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
           <section><h2>Session roster</h2>
             ${entries.length ? `<ul>${entries.map(entry =>
               `<li><strong>${escape(entry.name)}</strong> · ${escape(entry.email)}${entry.class_type ? ` · ${escape(entry.class_type)}` : ''}
-              ${entry.checked_in_at ? ' · Checked in' : ''} · Unresolved
-              ${entry.version ? `<br>Waiver ${escape(entry.version)} · ${escape(entry.signer)} (${escape(entry.signer_role)}) · ${escape(entry.signed_at)}` : ''}</li>`).join('')}</ul>` : '<p>No reservations for this session.</p>'}
+              ${entry.entry_source === 'gym_qr'
+                ? ` · Gym QR · ${entry.admitted_at ? 'Admitted' : 'Awaiting admission'}`
+                : entry.checked_in_at ? ' · Checked in' : ''} · Unresolved
+              ${entry.version ? `<br>Waiver ${escape(entry.version)} · ${escape(entry.signer)} (${escape(entry.signer_role)}) · ${escape(entry.signed_at)}` : ''}
+              ${entry.entry_source === 'gym_qr' && entry.version && !entry.admitted_at && date === oberurselDate(instant)
+                ? `<form method="post" action="/owner/admit-walk-in">${csrf}${sessionField}
+                    <button name="booking" value="${escape(entry.request)}">Admit walk-in</button><p>Give first-visit instructions in person.</p></form>` : ''}</li>`).join('')}</ul>` : '<p>No reservations for this session.</p>'}
           </section>
           ${editable ? `<section><h2>Trial availability</h2>
             <form method="post" action="/owner/availability">${csrf}${sessionField}
@@ -155,7 +166,7 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
       return;
     }
 
-    if (!['/owner/availability', '/owner/dates', '/owner/logout'].includes(path)) return res.writeHead(404).end();
+    if (!['/owner/availability', '/owner/dates', '/owner/logout', '/owner/admit-walk-in'].includes(path)) return res.writeHead(404).end();
     if (req.method !== 'POST') return res.writeHead(405, { Allow: 'POST' }).end();
     const form = await readForm(req, res);
     if (!form) return;
@@ -176,6 +187,10 @@ export function ownerRoutes({ db, owners, now, capacity, secureCookies }) {
         return html(res, 400, 'Invalid date', '<a href="/owner">Back to trial sessions</a>');
       }
       (form.get('blocked') === 'on' ? block : unblock).run(date);
+    } else if (path === '/owner/admit-walk-in') {
+      if (!admitWalkIn.run(instant.toISOString(), form.get('booking') ?? '', selected, oberurselDate(instant)).changes) {
+        return html(res, 409, 'Walk-in cannot be admitted', '<p>Choose a walk-in for today with a signed waiver.</p><a href="/owner">Back to trial sessions</a>');
+      }
     } else {
       sessions.delete(auth.username);
       return redirect(res, '/owner/login', cookie('', 0));

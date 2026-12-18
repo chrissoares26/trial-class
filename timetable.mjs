@@ -12,8 +12,12 @@ const timetable = {
 const localDate = new Intl.DateTimeFormat('sv-SE', { timeZone });
 const localHour = new Intl.DateTimeFormat('en-GB', { timeZone, hour: 'numeric', hourCycle: 'h23' });
 
+export function oberurselDate(now) {
+  return localDate.format(now);
+}
+
 export function upcomingSessions(now) {
-  const firstDay = new Date(`${localDate.format(now)}T12:00:00Z`);
+  const firstDay = new Date(`${oberurselDate(now)}T12:00:00Z`);
   const sessions = [];
   for (let day = 0; day < 14; day++) {
     const date = new Date(firstDay.getTime() + day * 86_400_000);
